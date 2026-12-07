@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="studio-token" content="__STUDIO_TOKEN__">
+    <title>Map Studio · 地图工作台</title>
+    <link rel="stylesheet" href="/static/studio.css">
+    <script type="module" src="/static/studio.js"></script>
+</head>
+
+<body>
+    <header class="top">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>
+            <div><strong>Map Studio</strong><span>地图工作台</span></div>
+        </div>
+        <div class="pickers">
+            <label>地图包<select id="packages" aria-label="地图包"></select></label>
+            <label>子地图<select id="maps" aria-label="子地图"></select></label>
+        </div>
+        <div class="top-actions">
+            <div class="switch" role="group" aria-label="工作模式">
+                <button id="view-mode" aria-pressed="true">查看</button><button id="edit-mode" aria-pressed="false"
+                    disabled>编辑</button>
+            </div>
+            <button class="primary" id="save" disabled>保存标注</button>
+        </div>
+    </header>
+    <main class="workspace">
+        <aside class="sidebar" aria-label="地图图层与区域">
+            <div class="panel-heading">
+                <h2>图层</h2>
+            </div>
+            <div class="layers">
+                <label class="layer-row"><span class="swatch corridor"></span><span>窄路</span><input type="checkbox"
+                        data-layer="corridors" aria-label="显示窄路" checked></label>
+                <label class="layer-row"><span class="swatch size"></span><span>体型</span><input type="checkbox"
+                        data-layer="sizes" aria-label="显示体型" checked></label>
+                <label class="layer-row"><span class="swatch stairs"></span><span>楼梯</span><input type="checkbox"
+                        data-layer="stairs" aria-label="显示楼梯" checked></label>
+                <label class="layer-row"><span class="swatch transition"></span><span>传送点</span><input type="checkbox"
+                        id="show-transitions" aria-label="显示传送点" checked></label>
+            </div>
+            <div class="panel-heading separator">
+                <h2>区域 <span id="region-count" class="count">0</span></h2>
+                <button id="add-region" class="compact" hidden>新增区域</button>
+            </div>
+            <div id="region-list" class="region-list"></div>
+        </aside>
+        <section class="map-panel" aria-label="地图">
+            <div class="edit-toolbar" id="editor" hidden>
+                <div class="tool-buttons" role="group" aria-label="轮廓工具">
+                    <button id="insert-vertex" title="在所选边的中点插入顶点" disabled>插入顶点</button>
+                    <button id="delete-vertex" title="删除所选顶点 (Delete)" disabled>删除顶点</button>
+                </div>
+                <div class="history-buttons"><button id="undo" aria-label="撤销" title="撤销 (Ctrl+Z)"
+                        disabled>↶</button><button id="redo" aria-label="重做" title="重做 (Ctrl+Shift+Z)"
+                        disabled>↷</button></div>
+            </div>
+            <div class="viewport" id="viewport">
+                <canvas id="map-canvas" aria-label="二维地图画布" tabindex="0"></canvas>
+                <div id="scene3d" class="scene3d" aria-label="三维地图场景" hidden></div>
+                <div id="map-empty" class="map-empty" hidden></div>
+                <div id="drawing-help" class="drawing-help" hidden></div>
+                <div id="view-tools" class="view-tools" role="group" aria-label="地图视图" hidden>
+                    <div id="view-switch" role="group" aria-label="切换视角">
+                        <button id="view-2d" aria-pressed="true" aria-label="二维平面" title="二维平面">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M12 4 22 10 12 16 2 10Z M2 15l10 6 10-6" />
+                            </svg>
+                        </button>
+                        <button id="view-3d" aria-pressed="false" aria-label="三维场景" title="三维场景">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <path d="M12 2 21 7v10l-9 5-9-5V7Z M3 7l9 5 9-5m-9 5v10" />
+                            </svg>
+                        </button>
+                    </div>
+                    <button id="fit" aria-label="适应视野" title="适应视野">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6 M9 9h6v6H9Z" />
+                        </svg>
+                    </button>
+                    <button id="zoom-in" aria-label="放大" title="放大">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M5 12h14m-7-7v14" />
+                        </svg>
+                    </button>
+                    <button id="zoom-out" aria-label="缩小" title="缩小">
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path d="M5 12h14" />
+                        </svg>
+                    </button>
+                </div>
+                <div id="scale" class="scale" aria-hidden="true"><span></span><i></i></div>
+            </div>
+            <div class="map-footer"><span id="cursor">X —　Y —</span><span id="footer-tip">拖动平移 · 滚轮缩放</span></div>
+        </section>
+        <aside class="inspector" aria-label="详情">
+            <div class="panel-heading">
+                <h2>详情</h2>
+            </div>
+            <div id="notice" class="notice" role="status" hidden></div>
+            <div id="details"></div>
+            <details id="diagnostics" class="diagnostics" hidden>
+                <summary>地图诊断</summary>
+                <ul id="warning-list"></ul>
+            </details>
+        </aside>
+    </main>
+    <dialog id="region-create" aria-labelledby="region-create-title">
+        <form method="dialog">
+            <h2 id="region-create-title">新增区域</h2>
+            <label class="field">区域类型
+                <select id="region-layer" autofocus>
+                    <option value="corridors">窄路</option>
+                    <option value="sizes">体型</option>
+                    <option value="stairs">楼梯</option>
+                </select>
+            </label>
+            <div class="dialog-actions"><button value="cancel">取消</button><button class="primary"
+                    value="draw">开始绘制</button></div>
+        </form>
+    </dialog>
+    <dialog id="unfinished" aria-labelledby="unfinished-title">
+        <form method="dialog">
+            <h2 id="unfinished-title">矩形尚未完成</h2>
+            <div class="dialog-actions">
+                <button value="stay" autofocus>继续绘制</button>
+                <button value="discard">取消绘制并切换</button>
+            </div>
+        </form>
+    </dialog>
+    <dialog id="region-rename" aria-labelledby="region-rename-title">
+        <form method="dialog">
+            <h2 id="region-rename-title">重命名区域</h2>
+            <label class="field">区域 ID<input id="region-id" type="text" maxlength="64" required
+                    pattern="[A-Za-z0-9_\-]{1,64}" autofocus></label>
+            <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button class="primary"
+                    value="rename">确认重命名</button></div>
+        </form>
+    </dialog>
+    <dialog id="unsaved">
+        <form method="dialog">
+            <h2>有未保存的标注</h2>
+            <div class="dialog-actions"><button value="stay" autofocus>继续编辑</button><button
+                    value="discard">放弃更改</button><button class="primary" value="save">保存并切换</button></div>
+        </form>
+    </dialog>
+</body>
+
+</html>
