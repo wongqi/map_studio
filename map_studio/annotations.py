@@ -111,8 +111,8 @@ def corridor_fields(region, entry, existing, grid, rasters, check_ports):
     polygon = region["polygon"]
     ports = entry.get("ports")
     distance = entry.get("approach_distance_m", 2.0)
-    if not number(distance) or not 0 <= distance <= 10:
-        raise ValueError("提前暂停距离须为 0–10 米")
+    if not number(distance) or distance < 0:
+        raise ValueError("提前暂停距离须为大于或等于 0 的数值")
     if not isinstance(ports, dict) or set(ports) != {"A", "B"}:
         raise ValueError("须选择 A、B 两个通行口")
     sides = []

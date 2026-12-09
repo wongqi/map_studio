@@ -463,7 +463,7 @@ function renderDetails() {
     }
     if (layer === "corridors") {
         const approach = element("input");
-        Object.assign(approach, { type: "number", value: region.approach_distance_m, min: 0, max: 10, step: "any", required: true });
+        Object.assign(approach, { type: "number", value: region.approach_distance_m, min: 0, step: "any", required: true });
         panel.append(field("提前暂停距离（m）", approach, input => {
             if (input.reportValidity()) region.approach_distance_m = input.valueAsNumber;
         }));

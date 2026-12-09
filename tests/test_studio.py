@@ -104,12 +104,13 @@ def test_open_package_loads_three_layers_and_view_makes_no_writes(http):
     assert {p.name: p.read_bytes() for p in root.iterdir()} == before
 
 
-def test_save_only_regions_and_detect_stale_windows(http):
+@pytest.mark.parametrize("approach_distance", [0, 12.5])
+def test_save_only_regions_and_detect_stale_windows(http, approach_distance):
     root, request = http
     before = {p.name: p.read_bytes() for p in root.iterdir()}
     grid = MapPackage(root).grids["map_000"]
     config = regions(grid)
-    config["corridors"][0]["approach_distance_m"] = 0
+    config["corridors"][0]["approach_distance_m"] = approach_distance
     config["revision"] = 7
     config["corridors"][0]["ports"]["A"]["waiting"] = []
     payload = {"package": root.name, "etag": None, "regions": config}
@@ -121,7 +122,7 @@ def test_save_only_regions_and_detect_stale_windows(http):
     assert value["regions"]["sizes"] == config["sizes"]
     assert value["regions"]["corridors"][0]["ports"] == {
         "A": {"edge": 0}, "B": {"edge": 2}}
-    assert value["regions"]["corridors"][0]["approach_distance_m"] == 0
+    assert value["regions"]["corridors"][0]["approach_distance_m"] == approach_distance
     assert read_regions(root) == (value["regions"], value["etag"])
     assert request("/api/regions", payload)[0] == 409
     for field in ("size_limits", "clearances"):
