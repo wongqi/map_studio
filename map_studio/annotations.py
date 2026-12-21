@@ -1,7 +1,8 @@
-"""Validate and store the current map_regions.json format."""
+"""Validate map annotations and report the offending field before saving."""
 
 import hashlib
 import json
+import math
 import re
 
 from PIL import Image
@@ -29,6 +30,15 @@ def parse_json(body):
     return json.loads(body, object_pairs_hook=object_pairs, parse_constant=invalid_constant)
 
 
+def check_fields(value, required, optional=(), *, path):
+    if not isinstance(value, dict):
+        raise ValueError(f"{path}：须为对象")
+    if unknown := value.keys() - set(required) - set(optional):
+        raise ValueError(f"{path}：无法识别字段 {', '.join(sorted(unknown))}")
+    if missing := set(required) - value.keys():
+        raise ValueError(f"{path}：缺少字段 {', '.join(sorted(missing))}")
+
+
 def read_regions(root):
     path = root / FILENAME
     if path.is_symlink():
@@ -40,20 +50,29 @@ def read_regions(root):
         return {}, None
     if len(body) > MAX_BYTES:
         raise ValueError("标注文件超过 2 MB")
-    value = parse_json(body)
+    try:
+        value = parse_json(body)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"map_regions.json 第 {error.lineno} 行、第 {error.colno} 列：JSON 语法无效") from error
     if not isinstance(value, dict):
         raise ValueError("标注文件根节点必须是对象")
     return value, hashlib.sha256(body).hexdigest()
 
 
-def canonical_regions(value, package, *, check_ports=True):
+def canonical_regions(value, package, *, for_save=True):
     if not isinstance(value, dict) or not isinstance(value.get("maps", {}), dict):
         raise ValueError("标注及 maps 字段须为 JSON 对象")
-    if unknown := value.keys() - {"maps", "revision", *LAYERS}:
+    if unknown := value.keys() - {"maps", *LAYERS}:
         raise ValueError("标注包含未知字段：" + ", ".join(sorted(unknown)))
     bindings = value.get("maps", {})
     output = {"maps": {}}
     links = {t["id"]: t["local"] for t in package.transitions}
+    fields = {
+        "corridors": ({"entrances", "parking"}, {"approach_distance_m"}),
+        "sizes": ({"max_body_size"}, set()),
+        "stairs": (set(), {"transition_ids"}),
+    }
     rasters = {}
     for layer in LAYERS:
         regions = value.get(layer, [])
@@ -61,29 +80,40 @@ def canonical_regions(value, package, *, check_ports=True):
             raise ValueError(f"{LABELS[layer]}图层必须是数组")
         ids = set()
         clean = []
-        for entry in regions:
+        for entry_index, entry in enumerate(regions):
             key = entry.get("id") if isinstance(entry, dict) else None
             map_id = entry.get("map_id") if isinstance(entry, dict) else None
             try:
+                required, optional = fields[layer]
+                check_fields(entry, {"id", "map_id", "polygon"} |
+                             required, optional, path=f"{layer}[{entry_index}]")
                 if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key) or key in ids:
-                    raise ValueError("ID 须在同一图层内唯一，只能包含字母、数字、下划线和短横线")
+                    raise ValueError("id：须在同一图层内唯一，长度1～64，仅含字母、数字、下划线或短横线")
                 if not isinstance(map_id, str) or map_id not in package.grids:
-                    raise ValueError("关联的子地图不存在")
+                    raise ValueError(f"map_id：找不到子地图 {map_id!r}")
                 grid = package.grids[map_id]
                 if bindings.get(map_id) != grid.metadata:
-                    raise ValueError("标注与地图的坐标参数不一致")
+                    bound = bindings.get(map_id)
+                    differences = sorted(
+                        field
+                        for field in grid.metadata.keys() | (bound.keys() if isinstance(bound, dict) else set())
+                        if not isinstance(bound, dict) or bound.get(field) != grid.metadata.get(field)
+                    )
+                    raise ValueError(
+                        f"maps.{map_id}：地图坐标参数不匹配（{', '.join(differences)}）")
                 polygon = entry.get("polygon")
                 try:
                     validate_polygon(polygon)
                 except ValueError as error:
-                    raise ValueError("多边形须至少有 3 个不同顶点，面积大于零且边不自交") from error
+                    raise ValueError("polygon：" + str(error)) from error
                 if not all(grid.contains(point) for point in polygon):
-                    raise ValueError("多边形超出地图范围")
+                    raise ValueError("polygon：顶点超出地图范围")
                 region = {"id": key, "map_id": map_id, "polygon": polygon}
                 if layer == "sizes":
                     size = entry.get("max_body_size")
                     if size not in ("small", "medium", "large"):
-                        raise ValueError("请选择最大体型")
+                        raise ValueError(
+                            "max_body_size：须为 small、medium 或 large")
                     region["max_body_size"] = size
                 elif layer == "stairs":
                     selected = entry.get("transition_ids", [])
@@ -92,11 +122,12 @@ def canonical_regions(value, package, *, check_ports=True):
                         or any(not isinstance(item, str) or map_id not in links.get(item, {}) for item in selected)
                         or len(set(selected)) != len(selected)
                     ):
-                        raise ValueError("楼梯仅可关联当前子地图上的传送点，每个传送点限选一次")
+                        raise ValueError(
+                            "transition_ids：须为当前子地图中不重复的传送点 ID 数组")
                     region["transition_ids"] = selected
                 else:
                     corridor_fields(region, entry, clean,
-                                    grid, rasters, check_ports)
+                                    grid, rasters, for_save)
                 output["maps"][map_id] = grid.metadata
                 ids.add(key)
                 clean.append(region)
@@ -104,26 +135,53 @@ def canonical_regions(value, package, *, check_ports=True):
                 raise ValueError(
                     f"{LABELS[layer]} · {map_id or '?'} · {key or '?'}：{error}") from error
         output[layer] = clean
+    occupied = set()
+    for region in output["corridors"]:
+        for wait in region["parking"]:
+            point = wait["position"][:2]
+            key = (region["map_id"], *point)
+            if key in occupied:
+                raise ValueError(
+                    f"窄路 · {region['map_id']} · {region['id']}：parking.{wait['id']}.position 与其他车位重合"
+                )
+            occupied.add(key)
+            if any(
+                other["map_id"] == region["map_id"] and location(
+                    other["polygon"], point) >= 0
+                for other in output["corridors"]
+            ):
+                raise ValueError(
+                    f"窄路 · {region['map_id']} · {region['id']}：parking.{wait['id']}.position 落在窄路内或边界上"
+                )
     return output
 
 
-def corridor_fields(region, entry, existing, grid, rasters, check_ports):
+def corridor_fields(region, entry, existing, grid, rasters, for_save):
     polygon = region["polygon"]
-    ports = entry.get("ports")
-    distance = entry.get("approach_distance_m", 2.0)
+    entrances = entry.get("entrances")
+    distance = entry.get("approach_distance_m", 0.0)
     if not number(distance) or distance < 0:
-        raise ValueError("提前暂停距离须为大于或等于 0 的数值")
-    if not isinstance(ports, dict) or set(ports) != {"A", "B"}:
-        raise ValueError("须选择 A、B 两个通行口")
-    sides = []
-    for name in ("A", "B"):
-        port = ports[name]
-        index = port.get("edge") if isinstance(port, dict) else None
+        raise ValueError("approach_distance_m：须为有限非负数")
+    if not isinstance(entrances, list) or len(entrances) > 2 or (for_save and len(entrances) != 2):
+        raise ValueError("entrances：须为数组，保存时恰好包含两个通行口，最多2个")
+    sides, identifiers = [], set()
+    for index_in_array, entrance in enumerate(entrances):
+        path = f"entrances[{index_in_array}]"
+        check_fields(entrance, {"id", "edge_index"}, path=path)
+        if (
+            not isinstance(entrance["id"], str)
+            or not re.fullmatch(r"entrances_[1-9][0-9]*", entrance["id"])
+            or entrance["id"] in identifiers
+        ):
+            raise ValueError(f"{path}.id：须为不重复的 entrances_序号")
+        identifiers.add(entrance["id"])
+        index = entrance["edge_index"]
         if type(index) is not int or not 0 <= index < len(polygon):
-            raise ValueError(f"请选择 {name} 口对应的边")
+            raise ValueError(
+                f"{path}.edge_index：须为0至{len(polygon) - 1}的整数，请选择通行口对应的边")
         sides.append(index)
-    if (sides[0] - sides[1]) % len(polygon) in (0, 1, len(polygon) - 1):
-        raise ValueError("A 口与 B 口须位于两条不相邻的边")
+    if len(sides) == 2 and (sides[0] - sides[1]) % len(polygon) in (0, 1, len(polygon) - 1):
+        raise ValueError("entrances[].edge_index：两个通行口须位于不同且不相邻的边")
     for other in existing:
         if other["map_id"] == region["map_id"]:
             shape = other["polygon"]
@@ -133,17 +191,49 @@ def corridor_fields(region, entry, existing, grid, rasters, check_ports):
                 or any(intersects(a, b, c, d) for a, b in edges(polygon) for c, d in edges(shape))
             ):
                 raise ValueError(f"窄路与 {other['id']} 接触或重叠")
-    if check_ports:
+    if for_save:
         if grid.image not in rasters:
             with Image.open(grid.image) as image:
                 rasters[grid.image] = image.convert("L")
-        for name, index in zip(("A", "B"), sides):
+        for name, index in zip((e["id"] for e in entrances), sides):
             a, b = edges(polygon)[index]
-            if not grid.port_is_free([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], rasters[grid.image]):
-                raise ValueError(f"{name} 口中心须位于地图的可通行栅格")
+            if not grid.is_free([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], rasters[grid.image]):
+                raise ValueError(f"entrances.{name}.edge_index：通行口中心不在可通行栅格")
     region["approach_distance_m"] = distance
-    region["ports"] = {name: {"edge": index}
-                       for name, index in zip(("A", "B"), sides)}
+    region["entrances"] = [
+        {"id": e["id"], "edge_index": e["edge_index"]} for e in entrances]
+    parking = entry.get("parking")
+    if not isinstance(parking, list) or len(parking) > 64 or (for_save and len(parking) < 4):
+        raise ValueError("parking：每条窄路至少需要四个共享车位，最多64个，须为数组")
+    clean_parking, parking_ids = [], set()
+    for index, point in enumerate(parking):
+        path = f"parking[{index}]"
+        check_fields(point, {"id", "position", "orientation"}, path=path)
+        if (
+            not isinstance(point["id"], str)
+            or not re.fullmatch(r"parking_[1-9][0-9]*", point["id"])
+            or point["id"] in parking_ids
+        ):
+            raise ValueError(f"{path}.id：须为不重复的 parking_序号")
+        parking_ids.add(point["id"])
+        path += f"（{point['id']}）"
+        position, orientation = point["position"], point["orientation"]
+        if not isinstance(position, list) or len(position) != 3 or not all(number(v) for v in position):
+            raise ValueError(f"{path}.position：须为包含三个有限数值的 [x, y, z]")
+        if (
+            not isinstance(orientation, list)
+            or len(orientation) != 4
+            or not all(number(v) for v in orientation)
+            or not math.isclose(math.hypot(*orientation), 1.0, rel_tol=0, abs_tol=1e-5)
+        ):
+            raise ValueError(f"{path}.orientation：须为单位四元数 [qx, qy, qz, qw]")
+        if not grid.contains(position) or location(polygon, position) != -1:
+            raise ValueError(f"{path}.position：须位于地图范围内、窄路区域外")
+        if for_save and not grid.is_free(position, rasters[grid.image]):
+            raise ValueError(f"{path}.position：不在可通行栅格")
+        clean_parking.append(
+            {"id": point["id"], "position": position, "orientation": orientation})
+    region["parking"] = clean_parking
 
 
 def save_regions(root, value, package):

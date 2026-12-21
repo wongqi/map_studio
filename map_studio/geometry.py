@@ -45,18 +45,18 @@ def area(polygon):
 
 def validate_polygon(polygon):
     if not isinstance(polygon, list) or len(polygon) < 3 or len(polygon) > 512:
-        raise ValueError("polygon needs 3..512 vertices")
+        raise ValueError("须为包含3至512个顶点的数组")
     for p in polygon:
         point(p)
     if len({tuple(p) for p in polygon}) != len(polygon) or abs(area(polygon)) <= EPS:
-        raise ValueError("polygon has repeated vertices or zero area")
+        raise ValueError("顶点重复或区域面积为零")
     pairs = edges(polygon)
     for i, (a, b) in enumerate(pairs):
         for j, (c, d) in enumerate(pairs):
             if j <= i or j == i + 1 or (i == 0 and j == len(pairs) - 1):
                 continue
             if intersects(a, b, c, d):
-                raise ValueError("polygon self-intersects")
+                raise ValueError("区域轮廓自交")
 
 
 def point(value):
@@ -65,5 +65,5 @@ def point(value):
         or len(value) != 2
         or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in value)
     ):
-        raise ValueError("point must be two finite numbers")
+        raise ValueError("顶点须为包含两个有限数值的 [x, y]")
     return value

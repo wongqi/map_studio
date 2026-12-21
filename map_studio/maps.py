@@ -86,7 +86,7 @@ class Grid:
         x, y = self.pixel(point)
         return -1e-6 <= x <= self.width + 1e-6 and -1e-6 <= y <= self.height + 1e-6
 
-    def port_is_free(self, point, raster):
+    def is_free(self, point, raster):
         x, y = self.pixel(point)
         x, y = math.floor(x), math.floor(y)
         if not (0 <= x < self.width and 0 <= y < self.height):
@@ -242,7 +242,7 @@ class MapPackage:
     def scene(self):
         maps = []
         for key, grid in self.grids.items():
-            z, source = self.heights.get(key, (0, "默认 0 m"))
+            z, source = self.heights.get(key, (0, "默认值"))
             maps.append(
                 {"id": key, **grid.metadata,
                     "offset": self.offsets.get(key, (0, 0)), "z": z, "z_source": source}

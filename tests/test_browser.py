@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import threading
@@ -129,6 +130,8 @@ def test_chromium_view_edit_and_reopen(tmp_path):
                 add_region(page, "sizes")
                 drag_box(page, screen(page, 210, 120, 388, 698),
                          screen(page, 245, 185, 388, 698))
+                assert page.get_by_label(
+                    "最大体型", exact=True).input_value() == "large"
                 add_region(page, "sizes")
                 drag_box(page, screen(page, 210, 210, 388, 698),
                          screen(page, 242, 250, 388, 698))
@@ -159,9 +162,10 @@ def test_chromium_view_edit_and_reopen(tmp_path):
                     page.screenshot(path=screenshot)
                 page.reload()
                 page.get_by_role("button", name=stair_name, exact=True).click()
-                assert page.get_by_text("关联传送点", exact=True).is_visible()
+                assert page.get_by_role(
+                    "heading", name="传送点", exact=True).is_visible()
                 assert page.locator("#details dd").last.inner_text() == (
-                    "tp_1" if expected_link else "未关联")
+                    "tp_1" if expected_link else "无")
             page.locator("#packages").select_option(root.name)
             switch_maps(page, "map_001", "map_002", "map_001", "map_000")
             page.get_by_role("button", name="楼梯 stairs", exact=True).wait_for()
@@ -179,6 +183,11 @@ def test_chromium_view_edit_and_reopen(tmp_path):
                 "button", name="窄路 lane", exact=True).get_attribute("class")
             page.get_by_label("显示窄路").check()
             assert hashes(root) == before
+            page.get_by_role("button", name="三维场景").click()
+            page.wait_for_function(
+                'document.querySelector("#scene3d canvas") && !document.getElementById("scene3d").hidden'
+            )
+            page.get_by_role("button", name="二维平面").click()
 
             page.get_by_role("button", name="编辑", exact=True).click()
             assert save.bounding_box() == save_position
@@ -222,29 +231,43 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             page.mouse.wheel(0, -200)
             page.get_by_role("button", name="适应视野").click()
             drag_box(page, screen(page, 40, 42), screen(page, 61, 66))
-            assert page.get_by_label("提前暂停距离（m）").input_value() == "0"
-            page.get_by_role("button", name="设置通行口", exact=True).click()
-            page.mouse.click(*screen(page, 52, 42))
-            page.mouse.click(*screen(page, 52, 66))
-            reselect = page.get_by_role("button", name="重选通行口")
-            reselect.click()
-            page.mouse.click(*screen(page, 52, 66))
+            assert page.get_by_label(
+                "提前暂停距离（m）", exact=True).input_value() == "0.00"
+
+            def add_entrance(point):
+                page.get_by_role("button", name="添加通行口", exact=True).click()
+                page.mouse.click(*screen(page, *point))
+
+            entrance_edges = page.locator(
+                ".entrance-table tbody tr td:first-of-type")
+            add_entrance((52, 42))
+            add_entrance((52, 66))
+            playwright.expect(entrance_edges).to_have_text(
+                ["第 1 条边", "第 3 条边"])
+            assert page.get_by_role(
+                "button", name="添加通行口", exact=True).is_disabled()
+            assert page.get_by_role(
+                "button", name="重选", exact=True).count() == 0
+            page.get_by_role(
+                "button", name="删除通行口 entrances_1", exact=True).click()
+            page.get_by_role("button", name="添加通行口", exact=True).click()
             page.mouse.click(*screen(page, 61, 54))
             playwright.expect(page.locator("#notice")).to_contain_text("不相邻")
             page.locator("#map-canvas").press("Escape")
-            playwright.expect(page.locator("#details dd")
-                              ).to_have_text(["第 1 条边", "第 3 条边"])
-            reselect.click()
-            page.mouse.click(*screen(page, 52, 66))
-            page.mouse.click(*screen(page, 52, 42))
-            playwright.expect(page.locator("#details dd")
-                              ).to_have_text(["第 3 条边", "第 1 条边"])
+            playwright.expect(entrance_edges).to_have_text(["第 3 条边"])
+            page.get_by_role("button", name="添加通行口", exact=True).click()
+            page.locator("#map-canvas").press("Escape")
+            playwright.expect(page.locator("#drawing-help")).to_be_hidden()
+            add_entrance((52, 42))
+            playwright.expect(entrance_edges).to_have_text(
+                ["第 3 条边", "第 1 条边"])
+            assert page.locator(
+                '[data-entrance-id="entrances_3"]').count() == 1
             page.get_by_role("button", name="撤销").click()
-            playwright.expect(page.locator("#details dd")
-                              ).to_have_text(["第 1 条边", "第 3 条边"])
+            playwright.expect(entrance_edges).to_have_text(["第 3 条边"])
             page.get_by_role("button", name="重做").click()
-            playwright.expect(page.locator("#details dd")
-                              ).to_have_text(["第 3 条边", "第 1 条边"])
+            playwright.expect(entrance_edges).to_have_text(
+                ["第 3 条边", "第 1 条边"])
             canvas = page.locator("#map-canvas")
             for point, icon in [
                 ((40, 42), "nwse-resize"),
@@ -264,14 +287,16 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             assert remove_vertex.is_disabled() and insert_vertex.is_disabled()
             page.mouse.click(*screen(page, 52, 42))
             insert_vertex.click()
-            page.get_by_role("button", name="设置通行口", exact=True).wait_for()
+            assert page.get_by_role(
+                "button", name="添加通行口", exact=True).is_enabled()
+            assert page.locator(".entrance-table tbody tr").count() == 1
             save.click()
             playwright.expect(page.locator("#notice")
-                              ).to_contain_text("请选择 B 口")
+                              ).to_contain_text("恰好包含两个通行口")
             assert hashes(root) == before
             page.get_by_role("button", name="撤销").click()
-            playwright.expect(page.locator("#details dd")
-                              ).to_have_text(["第 3 条边", "第 1 条边"])
+            playwright.expect(entrance_edges).to_have_text(
+                ["第 3 条边", "第 1 条边"])
 
             add_region(page, "stairs")
             drag_box(page, screen(page, 51, 20), screen(page, 71, 32))
@@ -313,6 +338,17 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             assert not page.get_by_label("tp · map_000 → map_001").is_checked()
             page.get_by_role("button", name="重做").click()
             assert page.get_by_label("tp · map_000 → map_001").is_checked()
+            page.get_by_role("button", name="窄路 corridors_1",
+                             exact=True).click()
+            page.get_by_role("button", name="适应视野").click()
+            for port, positions in [("A", [(44, 72), (56, 72)]), ("B", [(44, 36), (56, 36)])]:
+                for u, v in positions:
+                    page.get_by_role("button", name="添加车位", exact=True).click()
+                    page.mouse.click(*screen(page, u, v))
+            page.get_by_label("parking_1 Yaw（°）", exact=True).fill("90")
+            page.get_by_label("parking_1 Yaw（°）", exact=True).press("Tab")
+            page.get_by_role("button", name="楼梯 stairs_east",
+                             exact=True).click()
             page.get_by_role("button", name="查看", exact=True).click()
             page.get_by_role("button", name="继续编辑", exact=True).click()
             assert page.get_by_role("button", name="保存标注").is_visible()
@@ -320,8 +356,14 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             page.get_by_text("标注已保存", exact=True).wait_for()
             file = json.loads((root / "map_regions.json").read_text())
             assert "revision" not in file
-            assert file["corridors"][-1]["ports"] == {
-                "A": {"edge": 2}, "B": {"edge": 0}}
+            region = file["corridors"][-1]
+            assert [e["edge_index"] for e in region["entrances"]] == [2, 0]
+            assert len(region["parking"]) == 4
+            expected_z = next(item["z"] for item in MapPackage(
+                root).scene()["maps"] if item["id"] == "map_000")
+            assert region["parking"][0]["position"][2] == expected_z
+            assert region["parking"][0]["orientation"] == pytest.approx(
+                [0, 0, 2**-0.5, 2**-0.5])
             assert file["corridors"][-1]["approach_distance_m"] == 0
             assert file["stairs"][-1]["id"] == "stairs_east"
             assert file["stairs"][-1]["transition_ids"] == ["tp"]
@@ -333,10 +375,20 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             assert polygon[1] == pytest.approx([6.4, 7.7], abs=0.03)
             assert polygon[3][0] - \
                 polygon[2][0] == pytest.approx(0.05, abs=0.01)
-            for width, height in [(1280, 720), (390, 820)]:
+            for width, height in [(1280, 720), (1040, 800), (900, 800), (820, 900), (720, 900), (600, 800), (390, 820)]:
                 page.set_viewport_size({"width": width, "height": height})
                 assert page.evaluate(
                     "document.documentElement.scrollWidth === innerWidth")
+                if width > 520:
+                    panel = page.locator(".inspector").bounding_box()
+                    map_panel = page.locator(".map-panel").bounding_box()
+                    assert panel["y"] == pytest.approx(map_panel["y"], abs=1)
+                    assert panel["height"] == pytest.approx(
+                        map_panel["height"], abs=1)
+                    assert panel["y"] + panel["height"] == pytest.approx(
+                        height - (14 if width > 820 else 8), abs=1)
+                if width == 720 and (target := os.environ.get("STUDIO_NARROW_SCREENSHOT")):
+                    page.screenshot(path=target)
             other = browser.new_page()
             other.goto(url)
             other.locator("#packages").select_option(root.name)
@@ -351,3 +403,396 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             browser.close()
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_parking_edit_drag_delete_and_reopen(tmp_path):
+    root = tmp_path / "车位样例"
+    fixture_map(root)
+    annotations = regions(MapPackage(root).grids["map_000"])
+    annotations["stairs"] = []
+    annotations["corridors"][0]["approach_distance_m"] = 0.123456
+    annotations["corridors"][0]["parking"][0]["position"][2] = 3.75
+    untouched = annotations["corridors"][0]["parking"][3]
+    untouched["position"] = [1.876543, 3.567891, 2.123456]
+    untouched["orientation"] = [0.5, -0.5, 0.5, -0.5]
+    (root / "map_regions.json").write_text(json.dumps(annotations))
+    before = hashes(root)
+    errors = []
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            wait_fit(page)
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="窄路 lane", exact=True).click()
+            page.get_by_role("button", name="适应视野").click()
+            box = page.locator("#map-canvas").bounding_box()
+            drag_box(page, screen(page, 12, 95), screen(page, 12, 96))
+            assert page.locator("#map-canvas").bounding_box() == box
+            playwright.expect(page.locator(".property-header h3")
+                              ).to_have_text(["暂停距离", "通行口", "车位"])
+            assert page.get_by_role(
+                "button", name="parking_1", exact=True).count() == 0
+            distance = page.get_by_label("提前暂停距离（m）", exact=True)
+            assert distance.input_value() == "0.12"
+            distance.focus()
+            distance.press("Tab")
+            assert not page.get_by_role("button", name="保存标注").is_disabled()
+            assert page.get_by_label("parking_1 Z", exact=True).count() == 0
+            yaw = page.get_by_label("parking_1 Yaw（°）", exact=True)
+            yaw.fill("37.25")
+            yaw.press("Tab")
+            assert yaw.input_value() == "37.25"
+            assert yaw.evaluate("input => input.validity.valid")
+            yaw.press("ArrowUp")
+            assert yaw.input_value() == "90.00"
+            yaw.press("ArrowDown")
+            assert yaw.input_value() == "0.00"
+            yaw.fill("37.25")
+            yaw.hover()
+            page.get_by_role(
+                "button", name="增大 parking_1 Yaw（°）", exact=True).click()
+            assert yaw.input_value() == "90.00"
+            yaw.hover()
+            page.get_by_role(
+                "button", name="增大 parking_1 Yaw（°）", exact=True).click()
+            assert yaw.input_value() == "180.00"
+            yaw.hover()
+            page.get_by_role(
+                "button", name="减小 parking_1 Yaw（°）", exact=True).click()
+            assert yaw.input_value() == "90.00"
+            yaw.fill("90")
+            page.get_by_label("parking_1 Yaw（°）", exact=True).press("Tab")
+            page.get_by_role("button", name="添加车位", exact=True).click()
+            page.mouse.move(*screen(page, 25, 94))
+            page.mouse.down()
+            page.mouse.move(*screen(page, 25, 84), steps=5)
+            assert page.locator(
+                ".parking-table tbody tr").count() == 4  # preview only
+            page.mouse.up()
+            assert page.get_by_label(
+                "parking_5 X", exact=True).input_value() == "2.50"
+            assert page.get_by_label(
+                "parking_5 Y", exact=True).input_value() == "0.60"
+            assert page.get_by_label(
+                "parking_5 Yaw（°）", exact=True).input_value() == "90.00"
+            assert page.get_by_role("button", name="添加车位", exact=True).get_attribute(
+                "aria-pressed") == "false"
+            page.mouse.click(*screen(page, 15, 85))
+            assert page.locator(".parking-table tbody tr").count() == 5
+            page.get_by_role("button", name="撤销", exact=True).click()
+            assert page.locator(".parking-table tbody tr").count() == 4
+            page.get_by_role("button", name="重做", exact=True).click()
+            assert page.locator(".parking-table tbody tr").count() == 5
+            page.get_by_role("button", name="添加车位", exact=True).click()
+            page.mouse.move(*screen(page, 35, 94))
+            page.mouse.down()
+            page.mouse.move(*screen(page, 45, 94), steps=5)
+            page.locator("#map-canvas").press("Escape")
+            page.mouse.up()
+            assert page.locator(".parking-table tbody tr").count() == 5
+            page.get_by_role("button", name="添加车位", exact=True).click()
+            page.mouse.click(*screen(page, 35, 94))
+            assert page.get_by_label(
+                "parking_6 Yaw（°）", exact=True).input_value() == "0.00"
+            page.get_by_role("button", name="删除车位 parking_6",
+                             exact=True).click()
+            page.get_by_role("button", name="删除车位 parking_5",
+                             exact=True).click()
+            assert page.locator(".parking-table tbody tr").count() == 4
+            page.get_by_role("button", name="保存标注", exact=True).click()
+            page.get_by_text("标注已保存", exact=True).wait_for()
+            file = json.loads((root / "map_regions.json").read_text())
+            assert file["corridors"][0]["approach_distance_m"] == 0.123456
+            assert file["corridors"][0]["parking"][3] == untouched
+            parking = file["corridors"][0]["parking"][0]
+            assert parking["position"] == pytest.approx(
+                [1.2, 0.4, 3.75], abs=0.01)
+            assert parking["orientation"] == pytest.approx(
+                [0, 0, 2**-0.5, 2**-0.5])
+            assert {key: value for key, value in hashes(root).items() if key != "map_regions.json"} == {
+                key: value for key, value in before.items() if key != "map_regions.json"
+            }
+            if target := os.environ.get("STUDIO_PARKING_SCREENSHOT"):
+                page.get_by_role("button", name="适应视野").click()
+                page.screenshot(path=target)
+            page.reload()
+            wait_fit(page)
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="窄路 lane", exact=True).click()
+            assert page.get_by_label("parking_1 Z", exact=True).count() == 0
+            assert page.get_by_label(
+                "parking_1 Yaw（°）", exact=True).input_value() == "90.00"
+            assert page.locator(".parking-table tbody tr").count() == 4
+            assert not errors
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+def test_invalid_annotation_shows_field_error_and_keeps_map_viewable(tmp_path):
+    root = tmp_path / "字段校验"
+    fixture_map(root)
+    value = regions(MapPackage(root).grids["map_000"])
+    value["corridors"][0]["ports"] = {}
+    (root / "map_regions.json").write_text(json.dumps(value))
+    before = hashes(root)
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None)
+        try:
+            page = browser.new_page()
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            wait_fit(page)
+            notice = page.locator("#notice")
+            playwright.expect(notice).to_contain_text(
+                "窄路 · map_000 · lane：corridors[0]：无法识别字段 ports")
+            assert "旧格式" not in notice.inner_text() and "新格式" not in notice.inner_text()
+            assert page.get_by_role(
+                "button", name="编辑", exact=True).is_disabled()
+            assert page.get_by_role(
+                "button", name="保存标注", exact=True).is_disabled()
+            assert page.locator("#map-canvas").is_visible()
+            assert hashes(root) == before
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+def test_numeric_steps_parking_symbol_and_size_default(tmp_path):
+    root = tmp_path / "数值与图形"
+    fixture_map(root)
+    annotations = regions(MapPackage(root).grids["map_000"])
+    annotations["stairs"] = []
+    (root / "map_regions.json").write_text(json.dumps(annotations))
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            wait_fit(page)
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="窄路 lane", exact=True).click()
+            value = page.get_by_label("parking_1 X", exact=True)
+            up = page.get_by_role("button", name="增大 parking_1 X", exact=True)
+            down = page.get_by_role(
+                "button", name="减小 parking_1 X", exact=True)
+            for initial in ["1.10", "1.90"]:
+                value.fill(initial)
+                value.hover()
+                up.click()
+                assert value.input_value() == "2.00"
+                value.hover()
+                up.click()
+                assert value.input_value() == "3.00"
+                value.fill(initial)
+                value.hover()
+                down.click()
+                assert value.input_value() == "1.00"
+            for initial, expected in [("-1.10", "-1.00"), ("-1.90", "-1.00"), ("2.00", "3.00")]:
+                value.fill(initial)
+                value.press("ArrowUp")
+                assert value.input_value() == expected
+            value.fill("-1.10")
+            value.press("ArrowDown")
+            assert value.input_value() == "-2.00"
+            value.fill("1.20")
+            value.press("Tab")
+            yaw = page.get_by_label("parking_1 Yaw（°）", exact=True)
+            yaw.fill("-10.00")
+            yaw.press("ArrowDown")
+            assert yaw.input_value() == "-90.00"
+            distance = page.get_by_label("提前暂停距离（m）", exact=True)
+            distance.fill("0.20")
+            distance.hover()
+            page.get_by_role("button", name="减小 提前暂停距离（m）", exact=True).click()
+            assert distance.input_value() == "0.00"
+            distance.hover()
+            page.get_by_role("button", name="减小 提前暂停距离（m）", exact=True).click()
+            assert distance.input_value() == "0.00"
+            geometry = page.evaluate("""async () => {
+                const {parkingShape, orientationFromDegrees} = await import('/static/geometry.js');
+                return [0, 90, 37].map(degrees => parkingShape({position: [2, 3, 0], orientation: orientationFromDegrees(degrees)}));
+            }""")
+            for shape in geometry:
+                a, b, c, d = shape["outline"]
+                assert math.dist(a, b) == pytest.approx(1)
+                assert math.dist(b, c) == pytest.approx(0.62)
+                assert [(a[0] + c[0]) / 2, (a[1] + c[1]) /
+                        2] == pytest.approx([2, 3])
+            add_region(page, "sizes")
+            drag_box(page, screen(page, 50, 50), screen(page, 70, 70))
+            assert page.get_by_label(
+                "最大体型", exact=True).input_value() == "large"
+            page.get_by_role("button", name="保存标注", exact=True).click()
+            page.get_by_text("标注已保存", exact=True).wait_for()
+            assert json.loads((root / "map_regions.json").read_text()
+                              )["sizes"][-1]["max_body_size"] == "large"
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+def test_nonconsecutive_ids_and_entrance_manager_reopen(tmp_path):
+    root = tmp_path / "通行口管理"
+    fixture_map(root)
+    annotations = regions(MapPackage(root).grids["map_000"])
+    annotations["stairs"] = []
+    corridor = annotations["corridors"][0]
+    corridor["entrances"][0]["id"] = "entrances_3"
+    corridor["entrances"][1]["id"] = "entrances_4"
+    for i, point in enumerate(corridor["parking"]):
+        point["id"] = f"parking_{7 + i * 5}"
+    (root / "map_regions.json").write_text(json.dumps(annotations))
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None)
+        errors = []
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            wait_fit(page)
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="窄路 lane", exact=True).click()
+            page.get_by_role("button", name="适应视野", exact=True).click()
+            assert page.get_by_role(
+                "button", name="添加通行口", exact=True).is_disabled()
+            playwright.expect(page.locator(".entrance-table tbody th")
+                              ).to_have_text(["entrances_3", "entrances_4"])
+            playwright.expect(page.locator(".parking-table thead th")).to_contain_text(
+                ["车位", "X（m）", "Y（m）", "Yaw（°）", "操作"]
+            )
+            assert page.get_by_label(
+                "parking_7 Yaw（°）", exact=True).is_visible()
+            for width, height in [(1440, 900), (1040, 800), (900, 800), (820, 900), (720, 900), (600, 800), (390, 820)]:
+                page.set_viewport_size({"width": width, "height": height})
+                for selector in [".entrance-table", ".parking-table"]:
+                    table = page.locator(selector)
+                    assert table.evaluate(
+                        "table => table.parentElement.scrollWidth <= table.parentElement.clientWidth + 1"
+                    )
+                    for control in table.get_by_role("button").all():
+                        box = control.bounding_box()
+                        bounds = table.bounding_box()
+                        assert box["x"] >= bounds["x"]
+                        assert box["x"] + box["width"] <= bounds["x"] + \
+                            bounds["width"] + 1
+                if width > 520:
+                    assert page.locator(".inspector").bounding_box()[
+                        "width"] <= 360
+                if width == 720 and (target := os.environ.get("STUDIO_COMPACT_SCREENSHOT")):
+                    page.screenshot(path=target)
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.get_by_role("button", name="适应视野", exact=True).click()
+            for identifier in ["entrances_3", "entrances_4"]:
+                page.get_by_role(
+                    "button", name=f"删除通行口 {identifier}", exact=True).click()
+            assert page.locator(".entrance-table tbody tr").count() == 0
+            page.get_by_role("button", name="保存标注", exact=True).click()
+            playwright.expect(page.locator("#notice")
+                              ).to_contain_text("恰好包含两个通行口")
+            page.get_by_role("button", name="撤销", exact=True).click()
+            playwright.expect(page.locator(
+                ".entrance-table tbody th")).to_have_text(["entrances_4"])
+            page.get_by_role("button", name="添加通行口", exact=True).click()
+            page.mouse.click(*screen(page, 15, 90))
+            playwright.expect(page.locator(".entrance-table tbody th")
+                              ).to_have_text(["entrances_4", "entrances_5"])
+            assert page.get_by_role(
+                "button", name="添加通行口", exact=True).is_disabled()
+            assert page.get_by_role("button", name="添加通行口", exact=True).get_attribute(
+                "aria-pressed") == "false"
+            page.get_by_role("button", name="保存标注", exact=True).click()
+            page.get_by_text("标注已保存", exact=True).wait_for()
+            saved = json.loads(
+                (root / "map_regions.json").read_text())["corridors"][0]
+            assert [e["id"] for e in saved["entrances"]] == [
+                "entrances_4", "entrances_5"]
+            assert [p["id"] for p in saved["parking"]] == [
+                "parking_7", "parking_12", "parking_17", "parking_22"]
+            page.reload()
+            wait_fit(page)
+            page.get_by_role("button", name="窄路 lane", exact=True).click()
+            playwright.expect(page.locator(".entrance-table tbody th")
+                              ).to_have_text(["entrances_4", "entrances_5"])
+            assert not errors
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+def test_save_validation_draft_switch_and_large_identifiers(tmp_path):
+    root = tmp_path / "保存边界"
+    fixture_map(root)
+    value = regions(MapPackage(root).grids["map_000"])
+    value["stairs"] = []
+    value["corridors"][0]["parking"][-1]["id"] = "parking_9007199254740993"
+    path = root / "map_regions.json"
+    path.write_text(json.dumps(value))
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None)
+        errors, saves = [], []
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on("request", lambda request: saves.append(
+                request) if request.method == "POST" else None)
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            wait_fit(page)
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="窄路 lane", exact=True).click()
+            page.get_by_role("button", name="添加车位", exact=True).click()
+            page.mouse.click(*screen(page, 45, 95))
+            assert page.get_by_label(
+                "parking_9007199254740994 X", exact=True).is_visible()
+            page.get_by_role(
+                "button", name="删除车位 parking_9007199254740994", exact=True).click()
+            yaw = page.get_by_label("parking_1 Yaw（°）", exact=True)
+            yaw.fill("90")
+            yaw.press("Tab")
+            distance = page.get_by_label("提前暂停距离（m）", exact=True)
+            distance.fill("")
+            distance.press("Control+s")
+            playwright.expect(page.locator("#notice")
+                              ).to_contain_text("请修正属性值")
+            assert not saves
+            assert json.loads(path.read_text()) == value
+            distance.fill("0.35")
+            distance.press("Control+s")
+            page.get_by_text("标注已保存", exact=True).wait_for()
+            assert json.loads(path.read_text())[
+                "corridors"][0]["approach_distance_m"] == 0.35
+            before = path.read_bytes()
+            page.get_by_label("parking_1 Yaw（°）", exact=True).fill("180")
+            page.get_by_label("parking_1 Yaw（°）", exact=True).press("Tab")
+            add_region(page, "sizes")
+            page.locator("#map-canvas").press("Control+s")
+            playwright.expect(page.locator("#notice")
+                              ).to_contain_text("请先完成绘制")
+            assert path.read_bytes() == before
+            page.get_by_role("button", name="查看", exact=True).click()
+            page.get_by_role("button", name="取消绘制并切换", exact=True).click()
+            page.get_by_role("button", name="保存并切换", exact=True).click()
+            playwright.expect(page.get_by_role("button", name="查看", exact=True)).to_have_attribute(
+                "aria-pressed", "true"
+            )
+            saved = json.loads(path.read_text())
+            assert len(saved["sizes"]) == 1
+            assert saved["corridors"][0]["parking"][0]["orientation"] == pytest.approx([
+                                                                                       0, 0, 1, 0], abs=1e-9)
+            assert saved["corridors"][0]["parking"][-1]["id"] == "parking_9007199254740993"
+            assert not errors
+        finally:
+            browser.close()
+            server.shutdown()

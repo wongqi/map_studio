@@ -108,8 +108,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     self.send(404, {"error": "资源不存在"})
             elif request.path == "/api/packages":
-                self.send(200, {"packages": list(
-                    workspace.packages), "root": str(workspace.root)})
+                self.send(200, {"packages": list(workspace.packages)})
             elif request.path in ("/api/scene", "/api/image", "/api/pointcloud"):
                 root = workspace.package(query.get("package", [""])[0])
                 if request.path == "/api/pointcloud":
@@ -139,7 +138,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     regions, etag = read_regions(root)
                     scene["regions"] = canonical_regions(
-                        regions, package, check_ports=False)
+                        regions, package, for_save=False)
                     scene["etag"] = etag
                 except (ValueError, OSError) as error:
                     scene["annotation_error"] = str(error)
@@ -175,7 +174,7 @@ class Handler(BaseHTTPRequestHandler):
                         409, {"error": "标注文件已被其他操作更新。草稿已保留，请核对文件后重新打开地图包。"})
                     return
                 package = MapPackage(root)
-                canonical_regions(previous, package, check_ports=False)
+                canonical_regions(previous, package, for_save=False)
                 regions, etag = save_regions(
                     root, body.get("regions"), package)
             self.send(200, {"regions": regions, "etag": etag})
@@ -184,13 +183,19 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description="Map Studio 本地地图工作台")
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--maps-root", type=Path, default=PROJECT_ROOT / "maps")
-    group.add_argument("--map-dir", type=Path)
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--max-points", type=int, default=150_000)
+    group.add_argument(
+        "--maps-root", type=Path, default=PROJECT_ROOT / "maps", help="地图包目录，默认读取项目下的 maps/"
+    )
+    group.add_argument("--map-dir", type=Path, help="仅打开指定地图包")
+    parser.add_argument("--port", type=int, default=8765,
+                        help="本机服务端口，默认 8765")
+    parser.add_argument("--max-points", type=int,
+                        default=150_000, help="点云显示点数上限，默认 150000")
     args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("--port 须为 0～65535 的整数")
     if args.max_points < 1:
         parser.error("--max-points 必须大于零")
     try:

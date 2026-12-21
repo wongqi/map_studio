@@ -1,7 +1,7 @@
 export const layers = {
-    corridors: { label: "窄路", swatch: "corridor", color: "#1768cd", dash: [] },
-    sizes: { label: "体型", swatch: "size", color: "#a65709", dash: [7, 4] },
-    stairs: { label: "楼梯", swatch: "stairs", color: "#7842bd", dash: [3, 3] },
+    corridors: { label: "窄路", swatch: "corridor", color: "#1768cd" },
+    sizes: { label: "体型", swatch: "size", color: "#a65709" },
+    stairs: { label: "楼梯", swatch: "stairs", color: "#7842bd" },
 };
 
 export function toPixel(map, [x, y]) {
@@ -79,4 +79,25 @@ export function polygonError(polygon, minimum = 3) {
         }
     }
     return "";
+}
+
+export function orientationFromDegrees(degrees) {
+    const half = (degrees % 360) * Math.PI / 360;
+    return [0, 0, Math.sin(half), Math.cos(half)];
+}
+
+export function orientationDegrees([x, y, z, w]) {
+    return Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * 180 / Math.PI;
+}
+
+// Display symbol only: these dimensions do not define a robot collision model.
+export function parkingShape(point) {
+    const yaw = orientationDegrees(point.orientation) * Math.PI / 180;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const transform = ([x, y]) => [point.position[0] + c * x - s * y, point.position[1] + s * x + c * y];
+    return {
+        outline: [[-.5, -.31], [.5, -.31], [.5, .31], [-.5, .31]].map(transform),
+        arrow: [[-.28, 0], [.30, 0]].map(transform),
+        head: [[.12, .14], [.30, 0], [.12, -.14]].map(transform),
+    };
 }

@@ -51,7 +51,7 @@
         <section class="map-panel" aria-label="地图">
             <div class="edit-toolbar" id="editor" hidden>
                 <div class="tool-buttons" role="group" aria-label="轮廓工具">
-                    <button id="insert-vertex" title="在所选边的中点插入顶点" disabled>插入顶点</button>
+                    <button id="insert-vertex" title="在所选边中点插入顶点" disabled>插入顶点</button>
                     <button id="delete-vertex" title="删除所选顶点 (Delete)" disabled>删除顶点</button>
                 </div>
                 <div class="history-buttons"><button id="undo" aria-label="撤销" title="撤销 (Ctrl+Z)"
@@ -140,9 +140,9 @@
                     value="rename">确认重命名</button></div>
         </form>
     </dialog>
-    <dialog id="unsaved">
+    <dialog id="unsaved" aria-labelledby="unsaved-title">
         <form method="dialog">
-            <h2>有未保存的标注</h2>
+            <h2 id="unsaved-title">标注尚未保存</h2>
             <div class="dialog-actions"><button value="stay" autofocus>继续编辑</button><button
                     value="discard">放弃更改</button><button class="primary" value="save">保存并切换</button></div>
         </form>

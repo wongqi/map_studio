@@ -1,5 +1,6 @@
+import { button, dataTable, element, iconButton, numberControl, numberInput, propertySection, summary } from "./controls.js";
 import { MapCanvas } from "./canvas.js";
-import { layers, polygonError } from "./geometry.js";
+import { layers, orientationDegrees, orientationFromDegrees, polygonError } from "./geometry.js";
 
 const $ = id => document.getElementById(id);
 const blank = () => ({ maps: {}, corridors: [], sizes: [], stairs: [] });
@@ -7,47 +8,13 @@ const labels = { small: "小型", medium: "中型", large: "大型" };
 const state = {
     key: "", scene: null, map: "", regions: blank(), saved: blank(), etag: null,
     mode: "view", view: "2d", tool: null, selection: null, link: null,
-    draftLayer: null, part: null, firstPort: null,
+    draftLayer: null, part: null, parkingSelection: null,
     visible: Object.fromEntries(Object.keys(layers).map(layer => [layer, true])),
     showTransitions: true, showCloud: true, showRelations: true,
     history: [], redo: [], loading: false, saving: false, generation: 0,
 };
 const token = document.querySelector('meta[name="studio-token"]').content;
 let scene3d, shapeBefore, message = "", imageMessage = "";
-
-function element(tag, text, className) {
-    const node = document.createElement(tag);
-    if (text !== undefined) node.textContent = text;
-    if (className) node.className = className;
-    return node;
-}
-
-function button(text, action, className) {
-    const node = element("button", text, className);
-    node.addEventListener("click", action);
-    return node;
-}
-
-const icons = {
-    focus: "M12 3v4m0 10v4M3 12h4m10 0h4 M19 12a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z",
-    rename: "m4 16-1 5 5-1L20.5 7.5a2.8 2.8 0 0 0-4-4L4 16Zm10.5-10.5 4 4",
-    delete: "M3 6h18M5 6l1 15h12l1-15M9 6V3h6v3m-5 4v7m4-7v7",
-};
-
-function iconButton(icon, label, id, action) {
-    const control = button(undefined, action, "region-action " + icon);
-    control.title = label;
-    control.setAttribute("aria-label", label + " " + id);
-    const namespace = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(namespace, "svg");
-    const path = document.createElementNS(namespace, "path");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("aria-hidden", "true");
-    path.setAttribute("d", icons[icon]);
-    svg.append(path);
-    control.append(svg);
-    return control;
-}
 
 function asset(kind, map, key = state.key) {
     const query = new URLSearchParams({ package: key });
@@ -60,6 +27,14 @@ async function api(path, options) {
     const payload = await response.json();
     if (!response.ok) throw Error(payload.error || "请求失败");
     return payload;
+}
+
+function nextItemId(items, prefix) {
+    const maximum = items.reduce((value, item) => {
+        const suffix = BigInt(item.id.split("_").at(-1));
+        return suffix > value ? suffix : value;
+    }, 0n);
+    return prefix + "_" + (maximum + 1n);
 }
 
 function currentMap() {
@@ -84,7 +59,7 @@ function canvasState() {
         items: items().filter(item => state.visible[item.layer]),
         selection: state.selection,
         part: state.part,
-        firstPort: state.firstPort,
+        parkingSelection: state.parkingSelection,
         links: state.showTransitions ? linkedTransitions() : [],
         linkSelection: state.link?.id,
         editing: state.mode === "edit" && !state.saving && !state.loading,
@@ -99,7 +74,23 @@ const canvas = new MapCanvas($("map-canvas"), {
     selectLink,
     create,
     selectPart,
-    pickPort,
+    selectParking: selection => { state.parkingSelection = selection; state.part = null; render(); },
+    moveParking: (selection, point) => {
+        const wait = currentRegion()?.parking?.find(wait => wait.id === selection.id);
+        if (wait) wait.position = [point[0], point[1], wait.position[2]];
+    },
+    pickEntrance,
+    pickParking: (point, orientation) => {
+        const region = currentRegion();
+        if (!region || region.parking.length >= 64) return;
+        const parking = region.parking;
+        const id = nextItemId(parking, "parking");
+        change(() => {
+            parking.push({ id, position: [point[0], point[1], currentMap().z], orientation });
+            resetDrawing();
+            state.parkingSelection = { id };
+        });
+    },
     deleteVertex,
     beginShape: () => { shapeBefore = snapshot(); },
     moveRegion: polygon => {
@@ -123,11 +114,11 @@ const canvas = new MapCanvas($("map-canvas"), {
         if (shapeBefore) state.regions = shapeBefore.regions;
         shapeBefore = null;
     },
-    coordinate: ([x, y]) => { $("cursor").textContent = "X " + x.toFixed(3) + " m　Y " + y.toFixed(3) + " m"; },
+    coordinate: ([x, y]) => { $("cursor").textContent = "X " + x.toFixed(2) + " m　Y " + y.toFixed(2) + " m"; },
     scale: metersPerPixel => {
         const nominal = Math.pow(10, Math.floor(Math.log10(metersPerPixel * 80)));
         const width = [5, 2, 1].map(step => nominal * step).find(value => value / metersPerPixel <= 130) || nominal;
-        $("scale").firstElementChild.textContent = Number(width.toPrecision(2)) + " m";
+        $("scale").firstElementChild.textContent = width.toFixed(2) + " m";
         $("scale").lastElementChild.style.width = width / metersPerPixel + "px";
     },
     imageState: showMapMessage,
@@ -149,7 +140,7 @@ function notice(text, success = false) {
     const warning = state.scene?.annotation_error;
     $("notice").hidden = !warning && !message;
     $("notice").classList.toggle("success", success && !warning);
-    $("notice").textContent = warning ? "标注读取失败，无法编辑。 " + warning : message;
+    $("notice").textContent = warning ? "标注无效，无法编辑。 " + warning : message;
 }
 
 function dirty() {
@@ -167,19 +158,19 @@ function remember(before) {
     notice("");
 }
 
-function change(action) {
+function change(action, preserveDetails = false) {
     if (state.mode !== "edit" || state.saving || state.loading) return;
     const previous = snapshot();
     action();
     if (JSON.stringify(previous.regions) !== JSON.stringify(state.regions)) remember(previous);
-    render();
+    render(preserveDetails);
 }
 
 function resetDrawing() {
     canvas.cancel(false);
     state.draftLayer = null;
     state.part = null;
-    state.firstPort = null;
+    state.parkingSelection = null;
     state.tool = null;
 }
 
@@ -198,6 +189,7 @@ function history(from, to) {
 
 function selectRegion(selection) {
     state.part = null;
+    state.parkingSelection = null;
     state.selection = selection;
     state.link = null;
     if (selection) {
@@ -252,8 +244,8 @@ function create(polygon) {
         let number = 1;
         while (ids.has(layer + "_" + number)) number++;
         const region = { id: layer + "_" + number, map_id: id, polygon };
-        if (layer === "corridors") Object.assign(region, { approach_distance_m: 0, ports: { A: { edge: null }, B: { edge: null } } });
-        if (layer === "sizes") region.max_body_size = "medium";
+        if (layer === "corridors") Object.assign(region, { approach_distance_m: 0, entrances: [], parking: [] });
+        if (layer === "sizes") region.max_body_size = "large";
         if (layer === "stairs") region.transition_ids = [];
         state.selection = { layer, index: state.regions[layer].push(region) - 1 };
         state.link = null;
@@ -278,7 +270,7 @@ function renameRegion({ layer, index, region }) {
     input.setCustomValidity("");
     input.oninput = () => {
         const duplicate = state.regions[layer].some((other, i) => i !== index && other.id === input.value);
-        input.setCustomValidity(duplicate ? "该区域 ID 已存在。" : "");
+        input.setCustomValidity(duplicate ? "区域 ID 已存在。" : "");
     };
     dialog.returnValue = "cancel";
     dialog.addEventListener("close", () => {
@@ -306,31 +298,25 @@ function selectPart(part) {
     render();
 }
 
-function portsAreAdjacent(first, second, count) {
+function entrancesAreAdjacent(first, second, count) {
     if (first === null || second === null) return false;
     const gap = Math.abs(first - second);
     return gap <= 1 || gap === count - 1;
 }
 
 function validateOutline(region, polygon) {
-    return polygonError(polygon, region.ports ? 4 : 3);
+    return polygonError(polygon, region.entrances ? 4 : 3);
 }
 
-function pickPort(index) {
+function pickEntrance(index) {
     const region = currentRegion();
-    if (state.firstPort === null) {
-        state.firstPort = index;
-        notice("");
-        render();
-        return;
-    }
-    if (portsAreAdjacent(state.firstPort, index, region.polygon.length)) {
-        notice("A 口与 B 口须位于两条不相邻的边。");
+    if (!region || region.entrances.length >= 2) return;
+    if (region.entrances.some(other => entrancesAreAdjacent(other.edge_index, index, region.polygon.length))) {
+        notice("通行口须位于不同且不相邻的边。");
         return;
     }
     change(() => {
-        region.ports.A.edge = state.firstPort;
-        region.ports.B.edge = index;
+        region.entrances.push({ id: nextItemId(region.entrances, "entrances"), edge_index: index });
         resetDrawing();
     });
 }
@@ -352,20 +338,21 @@ function insertVertex() {
     let reselect = false;
     change(() => {
         region.polygon = polygon;
-        for (const port of Object.values(region.ports || {})) {
-            if (port.edge === index) { port.edge = null; reselect = true; }
-            else if (port.edge !== null && port.edge > index) port.edge++;
-        }
+        if (region.entrances) region.entrances = region.entrances.filter(entrance => {
+            if (entrance.edge_index === index) { reselect = true; return false; }
+            if (entrance.edge_index > index) entrance.edge_index++;
+            return true;
+        });
         state.part = { kind: "vertex", index: index + 1 };
     });
     $("map-canvas").focus({ preventScroll: true });
-    if (reselect) notice("通行口所在边已拆分，请重选通行口。");
+    if (reselect) notice("通行口所在边已拆分，请重新添加。");
 }
 
 function canDeleteVertex() {
     const region = currentRegion();
     return !state.tool && state.part?.kind === "vertex" &&
-        region && region.polygon.length > (region.ports ? 4 : 3);
+        region && region.polygon.length > (region.entrances ? 4 : 3);
 }
 
 function deleteVertex() {
@@ -380,38 +367,155 @@ function deleteVertex() {
     let reselect = false;
     change(() => {
         region.polygon = polygon;
-        for (const port of Object.values(region.ports || {})) {
-            if (port.edge === index || port.edge === previous) {
-                port.edge = null;
-                reselect = true;
-            } else if (port.edge !== null && port.edge > index) {
-                port.edge--;
-            }
-        }
-        if (region.ports && portsAreAdjacent(region.ports.A.edge, region.ports.B.edge, region.polygon.length)) {
-            region.ports.B.edge = null;
-            reselect = true;
+        if (region.entrances) {
+            region.entrances = region.entrances.filter(entrance => {
+                if ([index, previous].includes(entrance.edge_index)) { reselect = true; return false; }
+                if (entrance.edge_index > index) entrance.edge_index--;
+                return true;
+            }).filter((entrance, i, entrances) => {
+                if (entrances.slice(0, i).some(other => entrancesAreAdjacent(other.edge_index, entrance.edge_index, polygon.length))) {
+                    reselect = true;
+                    return false;
+                }
+                return true;
+            });
         }
         state.part = null;
     });
-    if (reselect) notice("轮廓变更影响通行口，请重新选边。");
+    if (reselect) notice("通行口所在边已改变，请重新添加。");
 }
 
+let fieldNumber = 0;
 function field(label, input, changeValue) {
-    const wrapper = element("label", label, "field");
-    wrapper.append(input);
-    input.addEventListener("change", () => change(() => changeValue(input)));
+    const wrapper = element("div", undefined, "field");
+    const caption = element("label", label);
+    input.id = "property-" + ++fieldNumber;
+    caption.htmlFor = input.id;
+    wrapper.append(caption, input.type === "number" ? numberControl(input) : input);
+    input.addEventListener("change", () => change(() => changeValue(input), true));
     return wrapper;
-}
-
-function summary(rows) {
-    const list = element("dl");
-    for (const [name, value] of rows) list.append(element("dt", name), element("dd", value));
-    return list;
 }
 
 function swatch(layer) {
     return element("span", "", "swatch " + layers[layer].swatch);
+}
+
+function bindNumber(input, update) {
+    input.addEventListener("change", () => {
+        if (input.reportValidity()) change(() => update(input.valueAsNumber), true);
+    });
+    return input;
+}
+
+function renderEntrances(panel, region, editing) {
+    const add = editing ? button("添加通行口", () => setTool("entrances")) : null;
+    if (add) {
+        add.disabled = region.entrances.length >= 2;
+        add.setAttribute("aria-pressed", state.tool === "entrances");
+        add.title = "点击地图上的一条边添加通行口";
+    }
+    const section = propertySection("通行口", region.entrances.length + " / 2 个 · 所在边须互不相邻", add);
+    const { container, body } = dataTable("通行口管理", "entrance-table", [
+        ["通行口", "item-id"], ["所在边"], ...(editing ? [["操作", "item-actions"]] : []),
+    ]);
+    for (const entrance of region.entrances) {
+        const row = body.insertRow();
+        row.dataset.entranceId = entrance.id;
+        const name = element("th", entrance.id);
+        name.scope = "row";
+        row.append(name);
+        row.insertCell().textContent = "第 " + (entrance.edge_index + 1) + " 条边";
+        if (editing) row.insertCell().append(iconButton("delete", "删除通行口", entrance.id, () => {
+            resetDrawing();
+            change(() => { region.entrances = region.entrances.filter(item => item.id !== entrance.id); });
+        }));
+    }
+    section.append(container);
+    if (!region.entrances.length) section.append(element("p", editing ? "点击「添加通行口」，在地图上选择一条边。" : "尚未配置通行口", "empty"));
+    panel.append(section);
+}
+
+function renderCorridorProperties(panel, region, editing) {
+    const distance = propertySection("暂停距离", "仅用于通行口的提前暂停。");
+    if (editing) {
+        const input = numberInput(region.approach_distance_m, "提前暂停距离（m）", { min: 0 });
+        distance.append(field("距离（m）", input, value => {
+            if (value.reportValidity()) region.approach_distance_m = value.valueAsNumber;
+        }));
+    } else distance.append(summary([["距离", region.approach_distance_m.toFixed(2) + " m"]]));
+    panel.append(distance);
+
+    renderEntrances(panel, region, editing);
+
+    const add = editing ? button("添加车位", () => setTool("parking")) : null;
+    if (add) {
+        add.setAttribute("aria-pressed", state.tool === "parking");
+        add.title = "在地图上按下设置位置，拖动指定朝向";
+    }
+    const parking = propertySection("车位", "共享车位 · " + region.parking.length + " / 64 个 · 至少 4 个", add);
+    if (add) add.disabled = region.parking.length >= 64;
+    const { container, body } = dataTable("共享车位", "parking-table", [
+        ["车位", "item-id"], ["X（m）"], ["Y（m）"], ["Yaw（°）"], ...(editing ? [["操作", "item-actions"]] : []),
+    ]);
+    region.parking.forEach(point => {
+        const row = body.insertRow();
+        row.dataset.parkingId = point.id;
+        const name = element("th", point.id);
+        name.scope = "row";
+        row.append(name);
+        for (const [axis, label] of [[0, "X"], [1, "Y"]]) {
+            const cell = row.insertCell();
+            if (editing) cell.append(numberControl(bindNumber(numberInput(point.position[axis], point.id + " " + label),
+                value => { point.position[axis] = value; })));
+            else cell.textContent = point.position[axis].toFixed(2);
+        }
+        const yawCell = row.insertCell();
+        const degrees = orientationDegrees(point.orientation);
+        if (editing) {
+            yawCell.append(numberControl(bindNumber(numberInput(degrees, point.id + " Yaw（°）", { angle: true }),
+                value => { point.orientation = orientationFromDegrees(value); })));
+            row.insertCell().append(iconButton("delete", "删除车位", point.id, () => change(() => {
+                region.parking = region.parking.filter(item => item.id !== point.id);
+                if (state.parkingSelection?.id === point.id) state.parkingSelection = null;
+            })));
+        } else yawCell.textContent = degrees.toFixed(2);
+    });
+    parking.append(container);
+    if (!region.parking.length) parking.append(element("p", editing ? "点击「添加车位」，按下定位、拖动定向。" : "尚未配置车位", "empty"));
+    panel.append(parking);
+}
+
+function renderSizeProperties(panel, region, editing) {
+    const section = propertySection("最大体型", "允许该体型及更小设备通行。");
+    if (editing) {
+        const select = element("select");
+        select.setAttribute("aria-label", "最大体型");
+        for (const [value, label] of Object.entries(labels)) select.add(new Option(label, value));
+        select.value = region.max_body_size;
+        section.append(field("允许体型", select, input => { region.max_body_size = input.value; }));
+    } else section.append(summary([["允许体型", labels[region.max_body_size]]]));
+    panel.append(section);
+}
+
+function renderStairProperties(panel, region, editing) {
+    const section = propertySection("传送点", "通过关联传送点须具备爬楼能力。");
+    if (editing) {
+        const list = element("div", undefined, "links");
+        for (const link of linkedTransitions()) {
+            const check = element("input");
+            check.type = "checkbox";
+            check.checked = region.transition_ids.includes(link.id);
+            check.addEventListener("change", () => change(() => {
+                region.transition_ids = check.checked ? [...region.transition_ids, link.id] : region.transition_ids.filter(id => id !== link.id);
+            }));
+            const row = element("label");
+            row.append(check, element("span", link.id + " · " + link.from_map + " → " + link.to_map));
+            list.append(row);
+        }
+        section.append(list);
+        if (!list.children.length) section.append(element("p", "当前子地图暂无传送点", "empty"));
+    } else section.append(summary([["已关联", region.transition_ids.join("、") || "无"]]));
+    panel.append(section);
 }
 
 function renderDetails() {
@@ -434,16 +538,16 @@ function renderDetails() {
     if (state.link) {
         const link = state.link;
         panel.append(element("p", link.id, "detail-title"), summary([
-            ["类型", link.type], ["起止子图", link.from_map + " → " + link.to_map],
-            ["世界坐标", link.world.map(n => n.toFixed(3)).join(", ") + " m"],
-            ["朝向", link.yaw.toFixed(3) + " rad"], ["通行", link.bidirectional ? "双向" : "单向"],
+            ["类型", ({ stairs: "楼梯", passage: "通道" })[link.type] || link.type], ["起止地图", link.from_map + " → " + link.to_map],
+            ["世界坐标", link.world.map(n => n.toFixed(2)).join(", ") + " m"],
+            ["Yaw", (link.yaw * 180 / Math.PI).toFixed(2) + "°"], ["通行", link.bidirectional ? "双向" : "单向"],
         ]));
         return;
     }
     if (!region) {
         if (map) panel.append(summary([
             ["地图", map.id], ["图像尺寸", map.width + " × " + map.height + " px"],
-            ["分辨率", map.resolution + " m/px"], ["高度", map.z.toFixed(3) + " m"],
+            ["分辨率", map.resolution.toFixed(2) + " m/px"], ["高度", map.z.toFixed(2) + " m"],
             ["高度来源", map.z_source],
         ]));
         panel.append(element("p", state.mode === "edit" ? "选择区域编辑属性，或点击「新增区域」。" : "选择区域或传送点查看详情。", "hint"));
@@ -453,55 +557,14 @@ function renderDetails() {
     const heading = element("p", undefined, "detail-title");
     heading.append(swatch(layer), element("span", layers[layer].label + " · " + region.id));
     panel.append(heading);
-    if (state.mode !== "edit") {
-        const rows = [["顶点数", region.polygon.length], ["地图", region.map_id]];
-        if (layer === "corridors") rows.push(["提前暂停距离", region.approach_distance_m + " m"]);
-        if (layer === "sizes") rows.push(["最大体型", labels[region.max_body_size]]);
-        if (layer === "stairs") rows.push(["关联传送点", region.transition_ids.join("、") || "未关联"]);
-        panel.append(summary(rows));
-        return;
-    }
-    if (layer === "corridors") {
-        const approach = element("input");
-        Object.assign(approach, { type: "number", value: region.approach_distance_m, min: 0, step: "any", required: true });
-        panel.append(field("提前暂停距离（m）", approach, input => {
-            if (input.reportValidity()) region.approach_distance_m = input.valueAsNumber;
-        }));
-        const ports = element("div", undefined, "action-row");
-        const configured = region.ports.A.edge !== null && region.ports.B.edge !== null;
-        const control = button(configured ? "重选通行口" : "设置通行口", () => setTool("ports"));
-        control.setAttribute("aria-pressed", state.tool === "ports");
-        ports.append(control);
-        panel.append(ports);
-        if (configured) panel.append(summary(["A", "B"].map(port => [port + " 口", "第 " + (region.ports[port].edge + 1) + " 条边"])));
-    }
-    if (layer === "sizes") {
-        const select = element("select");
-        for (const [value, label] of Object.entries(labels)) select.add(new Option(label, value));
-        select.value = region.max_body_size;
-        panel.append(field("最大体型", select, input => { region.max_body_size = input.value; }));
-    }
-    if (layer === "stairs") {
-        panel.append(element("p", "关联传送点", "field"));
-        const list = element("div", undefined, "links");
-        for (const link of linkedTransitions()) {
-            const check = element("input");
-            check.type = "checkbox";
-            check.checked = region.transition_ids.includes(link.id);
-            check.addEventListener("change", () => change(() => {
-                region.transition_ids = check.checked ? [...region.transition_ids, link.id] : region.transition_ids.filter(id => id !== link.id);
-            }));
-            const row = element("label");
-            row.append(check, element("span", link.id + " · " + link.from_map + " → " + link.to_map));
-            list.append(row);
-        }
-        panel.append(list);
-        if (!region.transition_ids.length) panel.append(element("p", "勾选传送点后，跨图通行也需要爬楼能力。", "hint"));
-    }
+    const editing = state.mode === "edit";
+    if (layer === "corridors") renderCorridorProperties(panel, region, editing);
+    if (layer === "sizes") renderSizeProperties(panel, region, editing);
+    if (layer === "stairs") renderStairProperties(panel, region, editing);
     if (state.saving || state.loading) for (const control of panel.querySelectorAll("input, select, button")) control.disabled = true;
 }
 
-function render() {
+function render(preserveDetails = false) {
     const editing = state.mode === "edit";
     const busy = state.saving || state.loading;
     const is3d = state.view === "3d" && !editing;
@@ -550,22 +613,23 @@ function render() {
         for (const control of row.children) control.disabled = busy;
         return row;
     }));
-    if (!visibleItems.length) $("region-list").append(element("p", "当前子地图无标注", "empty"));
+    if (!visibleItems.length) $("region-list").append(element("p", "当前子地图暂无区域", "empty"));
     let hint = "";
     if (editing && state.tool === "rectangle") hint = layers[state.draftLayer].label + " · 拖动绘制矩形 · Esc 取消";
-    if (editing && state.tool === "ports") {
-        hint = state.firstPort === null ? "点击边设置 A 口 · Esc 取消" : "点击不相邻的边设置 B 口 · Esc 取消";
+    if (editing && state.tool === "entrances") {
+        hint = "点击边添加通行口 · Esc 取消";
     }
+    if (editing && state.tool === "parking") hint = "按下定位 · 拖动定向 · 松开完成 · Esc 取消";
     if (editing && state.part) {
         const { kind, index } = state.part;
-        hint = kind === "edge" ? "第 " + (index + 1) + " 条边 · 拖动可平移边" : "顶点 " + (index + 1) + " · 拖动可调整位置";
+        hint = kind === "edge" ? "第 " + (index + 1) + " 条边 · 拖动可平移边" : "第 " + (index + 1) + " 个顶点 · 拖动可调整位置";
     }
     $("drawing-help").hidden = !hint;
     $("drawing-help").textContent = hint;
     $("map-canvas").classList.toggle("drawing", editing && !!state.tool);
     $("insert-vertex").disabled = !editing || busy || !canInsertVertex();
     $("delete-vertex").disabled = busy || !canDeleteVertex();
-    renderDetails();
+    if (preserveDetails !== true) renderDetails();
     canvas.redraw();
     if (is3d) updateScene();
 }
@@ -583,6 +647,7 @@ function loadMap(key) {
     $("maps").value = key;
     state.selection = null;
     state.link = null;
+    $("cursor").textContent = "X —　Y —";
     const map = currentMap();
     if (map) canvas.setMap(map, state.key + "/" + key, asset("image", key));
     else { canvas.clear(); showMapMessage("地图包内无可用子地图"); }
@@ -629,6 +694,17 @@ async function save() {
         notice("请先完成绘制或按 Esc 取消。");
         return false;
     }
+    if (state.tool === "rectangle") {
+        notice("请先完成绘制，或按 Esc 取消。");
+        return false;
+    }
+    for (const input of $("details").querySelectorAll("input, select")) {
+        if (!input.reportValidity()) {
+            notice("请修正属性值后再保存。");
+            return false;
+        }
+    }
+    if ($("details").contains(document.activeElement)) document.activeElement.blur();
     if (!dirty()) return true;
     state.saving = true;
     render();
@@ -673,7 +749,11 @@ function dialogChoice(dialog) {
 }
 
 async function leaveRectangle() {
-    return state.tool !== "rectangle" || await dialogChoice($("unfinished")) === "discard";
+    if (state.tool !== "rectangle") return true;
+    if (await dialogChoice($("unfinished")) !== "discard") return false;
+    resetDrawing();
+    render();
+    return true;
 }
 
 async function leaveEdits() {
@@ -697,13 +777,13 @@ async function show3d() {
     const request = ++sceneRequest;
     const generation = state.generation;
     $("view-3d").disabled = true;
-    let setup = "加载 3D 模块";
+    let setup = "加载三维模块";
     try {
         const { MapScene } = await import("./scene.js");
         if (request !== sceneRequest || generation !== state.generation || state.mode === "edit") return;
         setup = "初始化 WebGL";
         scene3d ??= new MapScene($("scene3d"), selectLink);
-        setup = "加载 3D 地图";
+        setup = "加载三维地图";
         const key = state.key + ":" + generation;
         scene3d.open(state.scene, key, asset, text => {
             if (generation === state.generation) notice("点云加载失败。 " + text);

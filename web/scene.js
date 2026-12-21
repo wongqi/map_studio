@@ -1,6 +1,6 @@
 import * as THREE from "./vendor/three.module.js";
 import { OrbitControls } from "./vendor/OrbitControls.js";
-import { layers } from "./geometry.js";
+import { layers, parkingShape } from "./geometry.js";
 
 function dispose(group) {
     group.traverse(object => {
@@ -176,11 +176,23 @@ export class MapScene {
                 mesh.position.z = z;
                 this.overlays.add(mesh);
                 const vertices = points.map(p => new THREE.Vector3(p.x, p.y, z + .005));
-                this.overlays.add(line([...vertices, vertices[0]], style.color, !!style.dash.length));
-                for (const [name, { edge }] of Object.entries(region.ports || {})) {
+                this.overlays.add(line([...vertices, vertices[0]], style.color));
+                for (const waiting of region.parking || []) {
+                    const shape = parkingShape(waiting);
+                    const points = shape.outline.map(([x, y]) => new THREE.Vector2(x + map.offset[0], y + map.offset[1]));
+                    const mark = new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(points)),
+                        new THREE.MeshBasicMaterial({ color: "#087f8c", side: THREE.DoubleSide, transparent: true, opacity: .12, depthWrite: false }));
+                    mark.position.z = map.z + .06;
+                    this.overlays.add(mark);
+                    const path = points => points.map(([x, y]) => new THREE.Vector3(x + map.offset[0], y + map.offset[1], map.z + .065));
+                    this.overlays.add(line(path([...shape.outline, shape.outline[0]]), "#087f8c"));
+                    this.overlays.add(line(path(shape.arrow), "#087f8c"));
+                    this.overlays.add(line(path(shape.head), "#087f8c"));
+                }
+                for (const [i, { edge_index: edge }] of (region.entrances || []).entries()) {
                     if (!vertices[edge]) continue;
                     this.overlays.add(line([vertices[edge], vertices[(edge + 1) % vertices.length]],
-                        name === "A" ? "#087c70" : "#c34168"));
+                        i % 2 === 0 ? "#087c70" : "#c34168"));
                 }
             });
         }

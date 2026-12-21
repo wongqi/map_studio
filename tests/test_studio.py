@@ -31,7 +31,23 @@ def regions(grid):
                 "id": "lane",
                 "map_id": "map_000",
                 "polygon": [[1, 1], [2, 1], [2, 3], [1, 3]],
-                "ports": {"A": {"edge": 0}, "B": {"edge": 2}},
+                "entrances": [{"id": "entrances_1", "edge_index": 0}, {"id": "entrances_2", "edge_index": 2}],
+                "parking": [
+                    {"id": "parking_1", "position": [
+                        1.2, 0.5, 0], "orientation": [0, 0, 0.0, 1.0]},
+                    {"id": "parking_2", "position": [
+                        1.8, 0.5, 0], "orientation": [0, 0, 0.0, 1.0]},
+                    {
+                        "id": "parking_3",
+                        "position": [1.2, 3.5, 0],
+                        "orientation": [0, 0, 0.9999996829318346, 0.0007963267107332633],
+                    },
+                    {
+                        "id": "parking_4",
+                        "position": [1.8, 3.5, 0],
+                        "orientation": [0, 0, 0.9999996829318346, 0.0007963267107332633],
+                    },
+                ],
             }
         ],
         "sizes": [
@@ -111,8 +127,6 @@ def test_save_only_regions_and_detect_stale_windows(http, approach_distance):
     grid = MapPackage(root).grids["map_000"]
     config = regions(grid)
     config["corridors"][0]["approach_distance_m"] = approach_distance
-    config["revision"] = 7
-    config["corridors"][0]["ports"]["A"]["waiting"] = []
     payload = {"package": root.name, "etag": None, "regions": config}
     assert request("/api/regions", payload, authorized=False)[0] == 403
     status, body = request("/api/regions", payload)
@@ -120,8 +134,7 @@ def test_save_only_regions_and_detect_stale_windows(http, approach_distance):
     value = json.loads(body)
     assert "revision" not in value["regions"]
     assert value["regions"]["sizes"] == config["sizes"]
-    assert value["regions"]["corridors"][0]["ports"] == {
-        "A": {"edge": 0}, "B": {"edge": 2}}
+    assert value["regions"]["corridors"][0]["entrances"] == config["corridors"][0]["entrances"]
     assert value["regions"]["corridors"][0]["approach_distance_m"] == approach_distance
     assert read_regions(root) == (value["regions"], value["etag"])
     assert request("/api/regions", payload)[0] == 409
@@ -167,8 +180,7 @@ def test_rotated_grid_validation_and_single_map_workspace(workspace):
                 [8, 3], [9, 3], [9, 4]], "max_body_size": "small"}
         ],
     }
-    assert canonical_regions(data, package)[
-        "sizes"] == data["sizes"]
+    assert canonical_regions(data, package)["sizes"] == data["sizes"]
 
 
 @pytest.mark.parametrize("mode", ["ascii", "binary", "binary_compressed"])
@@ -182,3 +194,190 @@ def test_pcd_formats(tmp_path, mode):
         binary = struct.pack("<II", len(compressed), len(binary)) + compressed
     path.write_bytes(header + (b"1 2 3\n" if mode == "ascii" else binary))
     assert load_pcd_xyz(path).tolist() == [[1, 2, 3]]
+
+
+def test_incomplete_parking_can_be_opened_for_repair_but_not_saved(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    config = regions(package.grids["map_000"])
+    config["corridors"][0]["parking"] = []
+    opened = canonical_regions(config, package, for_save=False)
+    assert opened["corridors"][0]["parking"] == []
+    with pytest.raises(ValueError, match="至少"):
+        canonical_regions(config, package)
+
+
+@pytest.mark.parametrize(
+    "orientation", [[0, 0, 0, 0], [0, 0, 0, 2], [0, 0, 1],
+                    [False, 0, 0, 1], [0, 0, float("nan"), 1]]
+)
+def test_invalid_parking_quaternions_are_rejected(workspace, orientation):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    value["corridors"][0]["parking"][0]["orientation"] = orientation
+    with pytest.raises(ValueError, match="四元数"):
+        canonical_regions(value, package)
+
+
+def test_parking_preserves_quaternion_and_rejects_unknown_fields(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    parking = value["corridors"][0]["parking"][0]
+    parking["orientation"] = [0.5, -0.5, 0.5, -0.5]
+    result = canonical_regions(value, package)
+    assert result["corridors"][0]["parking"][0]["orientation"] == parking["orientation"]
+    parking["yaw"] = 0
+    with pytest.raises(ValueError):
+        canonical_regions(value, package)
+
+
+def test_unknown_corridor_fields_report_context_without_disk_write(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    config = regions(package.grids["map_000"])
+    region = config["corridors"][0]
+    region["ports"] = {"A": {"edge": 0, "waiting": []},
+                       "B": {"edge": 2, "waiting": []}}
+    del region["entrances"]
+    del region["parking"]
+    path = root / "map_regions.json"
+    path.write_text(json.dumps(config))
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match=r"窄路 · map_000 · lane：corridors\[0\]：无法识别字段 ports"):
+        canonical_regions(config, package, for_save=False)
+    assert path.read_bytes() == before
+
+
+def test_parking_is_shared_and_entrance_array_order_preserves_identity(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    config = regions(package.grids["map_000"])
+    region = config["corridors"][0]
+    identities = [p["id"] for p in region["parking"]]
+    region["id"] = "corridors_renamed"
+    region["entrances"].reverse()
+    region["parking"].reverse()
+    restored = canonical_regions(config, package)["corridors"][0]
+    assert [p["id"] for p in restored["parking"]] == identities[::-1]
+    assert all(set(p) == {"id", "position", "orientation"}
+               for p in restored["parking"])
+
+
+@pytest.mark.parametrize(
+    "field,value,diagnostic",
+    [
+        ("entrances", None, "entrances："),
+        (
+            "entrances",
+            [{"id": "entrances_1", "edge_index": 99}, {
+                "id": "entrances_2", "edge_index": 2}],
+            "entrances[0].edge_index",
+        ),
+        (
+            "parking",
+            [{"id": "parking_1", "position": [1, 2], "orientation": [0, 0, 0, 1]}],
+            "parking[0]（parking_1）.position",
+        ),
+        ("approach_distance_m", -0.01, "approach_distance_m："),
+    ],
+)
+def test_annotation_errors_identify_region_and_field(workspace, field, value, diagnostic):
+    root, _ = workspace
+    package = MapPackage(root)
+    config = regions(package.grids["map_000"])
+    config["corridors"][0][field] = value
+    with pytest.raises(ValueError) as error:
+        canonical_regions(config, package, for_save=False)
+    assert "窄路 · map_000 · lane" in str(error.value)
+    assert diagnostic in str(error.value)
+    assert "旧格式" not in str(error.value) and "新格式" not in str(error.value)
+
+
+def test_json_syntax_error_reports_line_and_column(workspace):
+    root, _ = workspace
+    (root / "map_regions.json").write_text('{\n  "corridors": [}\n')
+    with pytest.raises(ValueError, match="第 2 行、第 17 列：JSON 语法无效"):
+        read_regions(root)
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3])
+def test_entrance_count_limits_allow_drafts_only(workspace, count):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    value["corridors"][0]["entrances"] = [
+        {"id": f"entrances_{i + 3}", "edge_index": i * 2} for i in range(count)]
+    if count <= 2:
+        assert len(canonical_regions(value, package, for_save=False)
+                   ["corridors"][0]["entrances"]) == count
+    else:
+        with pytest.raises(ValueError, match="最多2个"):
+            canonical_regions(value, package, for_save=False)
+    if count == 2:
+        assert [e["id"] for e in canonical_regions(value, package)["corridors"][0]["entrances"]] == [
+            "entrances_3",
+            "entrances_4",
+        ]
+    else:
+        with pytest.raises(ValueError, match="恰好包含两个通行口"):
+            canonical_regions(value, package)
+
+
+def test_nonconsecutive_item_ids_preserve_identity(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    corridor = value["corridors"][0]
+    for entrance, identifier in zip(corridor["entrances"], ["entrances_3", "entrances_4"]):
+        entrance["id"] = identifier
+    for point, identifier in zip(corridor["parking"], ["parking_7", "parking_12", "parking_17", "parking_22"]):
+        point["id"] = identifier
+    assert canonical_regions(value, package)[
+        "corridors"][0]["entrances"] == corridor["entrances"]
+    assert canonical_regions(value, package)[
+        "corridors"][0]["parking"] == corridor["parking"]
+
+
+@pytest.mark.parametrize("mode", ["ascii", "binary", "binary_compressed"])
+def test_pcd_multivalue_fields_and_organized_dimensions(tmp_path, mode):
+    path = tmp_path / "PGO.pcd"
+    header = (
+        f"FIELDS normal x y z\nSIZE 4 4 4 4\nTYPE F F F F\nCOUNT 3 1 1 1\nWIDTH 1\nHEIGHT 2\nDATA {mode}\n"
+    ).encode()
+    if mode == "ascii":
+        payload = b"7 8 9 1 2 3\n-7 -8 -9 4 5 6\n"
+    elif mode == "binary":
+        payload = struct.pack("<12f", 7, 8, 9, 1, 2, 3, -7, -8, -9, 4, 5, 6)
+    else:
+        raw = struct.pack("<12f", 7, 8, 9, -7, -8, -9, 1, 4, 2, 5, 3, 6)
+        compressed = b"".join(bytes(
+            [len(raw[i: i + 32]) - 1]) + raw[i: i + 32] for i in range(0, len(raw), 32))
+        payload = struct.pack("<II", len(compressed), len(raw)) + compressed
+    path.write_bytes(header + payload)
+    assert load_pcd_xyz(path).tolist() == [[1, 2, 3], [4, 5, 6]]
+    assert load_pcd_xyz(path, max_points=1).tolist() == [[1, 2, 3]]
+
+
+@pytest.mark.parametrize(
+    "payload,message",
+    [(b"1 2\n", "COUNT"), (b"1 2 x\n", "坐标须为数值"), (b"", "点数不符")],
+)
+def test_pcd_reports_invalid_ascii_data(tmp_path, payload, message):
+    path = tmp_path / "PGO.pcd"
+    path.write_bytes(
+        b"FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS 1\nDATA ascii\n" + payload)
+    with pytest.raises(ValueError, match=message):
+        load_pcd_xyz(path)
+
+
+def test_annotations_reject_unknown_root_fields_and_default_to_zero_distance(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    assert canonical_regions(value, package)[
+        "corridors"][0]["approach_distance_m"] == 0
+    value["revision"] = 1
+    with pytest.raises(ValueError, match="未知字段.*revision"):
+        canonical_regions(value, package)

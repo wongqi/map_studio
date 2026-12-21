@@ -1,4 +1,4 @@
-import { contains, distance, layers, project, snapVertex, toLocal, toPixel } from "./geometry.js";
+import { contains, distance, layers, orientationFromDegrees, parkingShape, project, snapVertex, toLocal, toPixel } from "./geometry.js";
 
 const VERTEX_SNAP_PX = 5;
 
@@ -136,7 +136,7 @@ export class MapCanvas {
     cancel(redraw = true) {
         const drag = this.drag;
         this.drag = null;
-        if (drag?.kind === "outline") this.actions.cancelShape();
+        if (["outline", "parking"].includes(drag?.kind)) this.actions.cancelShape();
         if (drag && this.canvas.hasPointerCapture(drag.pointer)) this.canvas.releasePointerCapture(drag.pointer);
         this.canvas.style.cursor = "";
         if (redraw) this.draw();
@@ -260,14 +260,23 @@ export class MapCanvas {
         const polygon = primary && editing ? this.selectedPolygon(state) : null;
         const outline = polygon?.map(p => this.screen(toPixel(this.map, p)));
         const part = outline && !tool ? this.outlineAt(outline, screen) : null;
-        const port = outline && tool === "ports" ? this.nearestEdge(outline, screen) : null;
+        const port = outline && tool === "entrances" ? this.nearestEdge(outline, screen) : null;
+        const selectedItem = items.find(item => item.layer === state.selection?.layer && item.index === state.selection?.index);
+        const waiting = primary && editing && !tool && selectedItem && (selectedItem.region.parking || []).find(wait => this.parkingAt(wait, screen));
         if (primary && editing && layer && tool === "rectangle") {
             this.drag = { kind: "rect", start: point, end: point };
+        } else if (primary && editing && tool === "parking") {
+            this.drag = { kind: "new-parking", start: point, end: point, moved: false };
+        } else if (waiting) {
+            this.actions.selectParking({ id: waiting.id });
+            this.actions.beginShape();
+            this.drag = { kind: "parking", selection: { id: waiting.id } };
+            this.canvas.style.cursor = "move";
         } else if (part) {
             this.beginOutline(polygon, part, screen);
             this.canvas.style.cursor = this.outlineCursor(part, outline);
         } else if (port !== null) {
-            this.actions.pickPort(port);
+            this.actions.pickEntrance(port);
         } else {
             this.drag = { kind: "pan", start: screen, x: this.view.x, y: this.view.y, select: primary && !tool, items, links };
             this.canvas.style.cursor = "grabbing";
@@ -293,6 +302,11 @@ export class MapCanvas {
             if (!this.drag.moved && distance(screen, this.screen(this.drag.start)) <= 2) return;
             this.drag.moved = true;
             this.moveOutline(raw, event.shiftKey);
+        } else if (this.drag?.kind === "new-parking") {
+            this.drag.moved = distance(screen, this.screen(this.drag.start)) >= 5;
+            this.drag.end = raw;
+        } else if (this.drag?.kind === "parking") {
+            this.actions.moveParking(this.drag.selection, toLocal(this.map, this.clamp(raw)));
         } else if (this.drag?.kind === "rect") {
             this.drag.end = this.clamp(raw);
         } else {
@@ -308,7 +322,13 @@ export class MapCanvas {
         const screen = this.point(event);
         if (drag.kind === "outline" && drag.moved) this.moveOutline(this.pixel(screen), event.shiftKey);
         this.drag = null;
-        if (drag.kind === "outline") this.actions.endShape();
+        if (drag.kind === "new-parking") {
+            drag.end = this.pixel(screen);
+            drag.moved = distance(screen, this.screen(drag.start)) >= 5;
+            this.actions.pickParking(toLocal(this.map, drag.start), this.parkingOrientation(drag));
+        }
+        if (drag.kind === "parking") this.actions.moveParking(drag.selection, toLocal(this.map, this.clamp(this.pixel(screen))));
+        if (["outline", "parking"].includes(drag.kind)) this.actions.endShape();
         if (drag.kind === "rect") {
             const end = this.clamp(this.pixel(screen));
             if (Math.abs(end[0] - drag.start[0]) > .005 && Math.abs(end[1] - drag.start[1]) > .005) {
@@ -328,6 +348,16 @@ export class MapCanvas {
         this.draw();
     }
 
+    parkingOrientation(drag) {
+        const start = toLocal(this.map, drag.start), end = toLocal(this.map, drag.end);
+        return orientationFromDegrees(drag.moved ? Math.atan2(end[1] - start[1], end[0] - start[0]) * 180 / Math.PI : 0);
+    }
+
+    parkingAt(point, screen) {
+        const shape = parkingShape(point).outline.map(p => this.screen(toPixel(this.map, p)));
+        return contains(shape, screen) || distance(screen, this.screen(toPixel(this.map, point.position))) <= 7;
+    }
+
     regionAt(items, screen) {
         return items.slice().reverse().find(item => {
             const polygon = item.region.polygon.map(p => this.screen(toPixel(this.map, p)));
@@ -339,6 +369,11 @@ export class MapCanvas {
         const state = this.actions.state();
         this.canvas.style.cursor = "";
         if (state.tool) return;
+        const selected = state.items.find(item => item.layer === state.selection?.layer && item.index === state.selection?.index);
+        if (state.editing && selected?.region.parking?.some(point => this.parkingAt(point, screen))) {
+            this.canvas.style.cursor = "move";
+            return;
+        }
         const outline = state.editing && this.selectedPolygon(state)?.map(p => this.screen(toPixel(this.map, p)));
         const part = outline && this.outlineAt(outline, screen);
         if (part) this.canvas.style.cursor = this.outlineCursor(part, outline);
@@ -400,7 +435,7 @@ export class MapCanvas {
         const ctx = this.ctx;
         ctx.clearRect(0, 0, this.width || 0, this.height || 0);
         if (!this.loaded || !this.width) return;
-        const { items, selection, links, linkSelection, tool, editing, layer, part, firstPort } = this.actions.state();
+        const { items, selection, links, linkSelection, tool, editing, layer, part, parkingSelection } = this.actions.state();
         const { x, y, zoom } = this.view;
         const labelQueue = [];
         ctx.imageSmoothingEnabled = false;
@@ -417,26 +452,48 @@ export class MapCanvas {
             ctx.fill();
             ctx.strokeStyle = style.color;
             ctx.lineWidth = active ? 2.8 : 1.8;
-            ctx.setLineDash(style.dash);
             ctx.stroke();
             ctx.setLineDash([]);
             labelQueue.push({
                 text: item.region.id, x: polygon[0][0] + 5, y: polygon[0][1] - 6,
                 color: style.color, priority: active ? 3 : 0
             });
-            const choosingPorts = active && editing && tool === "ports";
-            const ports = choosingPorts ? { A: { edge: firstPort } } : item.region.ports || {};
-            for (const [name, { edge }] of Object.entries(ports)) {
+            const entrances = item.region.entrances || [];
+            for (const [i, { id: name, edge_index: edge }] of entrances.entries()) {
                 if (!Number.isInteger(edge) || !polygon[edge]) continue;
                 const a = polygon[edge], b = polygon[(edge + 1) % polygon.length];
                 this.trace([a, b], false);
-                ctx.strokeStyle = name === "A" ? "#0a796e" : "#c34168";
+                ctx.strokeStyle = i % 2 === 0 ? "#0a796e" : "#c34168";
                 ctx.lineWidth = 4;
                 ctx.stroke();
                 labelQueue.push({
                     text: name, x: (a[0] + b[0]) / 2 + 4, y: (a[1] + b[1]) / 2 - 5,
                     color: ctx.strokeStyle, priority: active ? 4 : 1
                 });
+            }
+            const parking = [...(item.region.parking || [])];
+            if (active && this.drag?.kind === "new-parking") parking.push({
+                id: "新车位", position: toLocal(this.map, this.drag.start), orientation: this.parkingOrientation(this.drag),
+            });
+            for (const waiting of parking) {
+                const shape = parkingShape(waiting);
+                const screenShape = points => points.map(p => this.screen(toPixel(this.map, p)));
+                const selected = active && parkingSelection?.id === waiting.id;
+                this.trace(screenShape(shape.outline), true);
+                ctx.fillStyle = selected ? "#087f8c38" : "#087f8c18";
+                ctx.fill();
+                ctx.strokeStyle = "#087f8c";
+                ctx.lineWidth = selected ? 2.8 : 1.8;
+                ctx.stroke();
+                ctx.lineWidth = 2;
+                this.trace(screenShape(shape.arrow), false);
+                ctx.stroke();
+                this.trace(screenShape(shape.head), false);
+                ctx.stroke();
+                if (active) {
+                    const [px, py] = screenShape(shape.outline)[2];
+                    labelQueue.push({ text: waiting.id, x: px + 6, y: py - 4, color: "#087f8c", priority: 5 });
+                }
             }
             if (active && editing && !tool) {
                 if (part?.kind === "edge") {
