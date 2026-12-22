@@ -302,26 +302,29 @@ def test_json_syntax_error_reports_line_and_column(workspace):
         read_regions(root)
 
 
-@pytest.mark.parametrize("count", [0, 1, 2, 3])
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 4, 64, 65])
 def test_entrance_count_limits_allow_drafts_only(workspace, count):
     root, _ = workspace
     package = MapPackage(root)
     value = regions(package.grids["map_000"])
-    value["corridors"][0]["entrances"] = [
-        {"id": f"entrances_{i + 3}", "edge_index": i * 2} for i in range(count)]
-    if count <= 2:
-        assert len(canonical_regions(value, package, for_save=False)
-                   ["corridors"][0]["entrances"]) == count
-    else:
-        with pytest.raises(ValueError, match="最多2个"):
+    region = value["corridors"][0]
+    if count > 4:
+        # Collinear boundary vertices allow separate opening segments.
+        region["polygon"] = [[1 + i / 70, 1]
+                             for i in range(66)] + [[2, 3], [1, 3]]
+    region["entrances"] = [{"id": f"entrances_{i + 3}",
+                            "edge_index": i} for i in range(count)]
+    if count > 64:
+        with pytest.raises(ValueError, match="最多64个"):
             canonical_regions(value, package, for_save=False)
-    if count == 2:
-        assert [e["id"] for e in canonical_regions(value, package)["corridors"][0]["entrances"]] == [
-            "entrances_3",
-            "entrances_4",
-        ]
+        return
+    assert len(canonical_regions(value, package, for_save=False)
+               ["corridors"][0]["entrances"]) == count
+    if count >= 2:
+        assert len(canonical_regions(value, package)[
+                   "corridors"][0]["entrances"]) == count
     else:
-        with pytest.raises(ValueError, match="恰好包含两个通行口"):
+        with pytest.raises(ValueError, match="至少2个通行口"):
             canonical_regions(value, package)
 
 

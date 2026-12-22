@@ -245,15 +245,22 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             playwright.expect(entrance_edges).to_have_text(
                 ["第 1 条边", "第 3 条边"])
             assert page.get_by_role(
-                "button", name="添加通行口", exact=True).is_disabled()
+                "button", name="添加通行口", exact=True).is_enabled()
             assert page.get_by_role(
                 "button", name="重选", exact=True).count() == 0
             page.get_by_role(
                 "button", name="删除通行口 entrances_1", exact=True).click()
             page.get_by_role("button", name="添加通行口", exact=True).click()
             page.mouse.click(*screen(page, 61, 54))
-            playwright.expect(page.locator("#notice")).to_contain_text("不相邻")
+            playwright.expect(entrance_edges).to_have_text(
+                ["第 3 条边", "第 2 条边"])
+            page.get_by_role("button", name="添加通行口", exact=True).click()
+            page.mouse.click(*screen(page, 61, 54))
+            playwright.expect(page.locator("#notice")
+                              ).to_contain_text("已配置通行口")
             page.locator("#map-canvas").press("Escape")
+            page.get_by_role(
+                "button", name="删除通行口 entrances_3", exact=True).click()
             playwright.expect(entrance_edges).to_have_text(["第 3 条边"])
             page.get_by_role("button", name="添加通行口", exact=True).click()
             page.locator("#map-canvas").press("Escape")
@@ -284,7 +291,7 @@ def test_chromium_view_edit_and_reopen(tmp_path):
                 "aria-pressed", "true"
             )
             page.mouse.click(*screen(page, 40, 42))
-            assert remove_vertex.is_disabled() and insert_vertex.is_disabled()
+            assert remove_vertex.is_enabled() and insert_vertex.is_disabled()
             page.mouse.click(*screen(page, 52, 42))
             insert_vertex.click()
             assert page.get_by_role(
@@ -292,7 +299,7 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             assert page.locator(".entrance-table tbody tr").count() == 1
             save.click()
             playwright.expect(page.locator("#notice")
-                              ).to_contain_text("恰好包含两个通行口")
+                              ).to_contain_text("至少2个通行口")
             assert hashes(root) == before
             page.get_by_role("button", name="撤销").click()
             playwright.expect(entrance_edges).to_have_text(
@@ -449,22 +456,22 @@ def test_parking_edit_drag_delete_and_reopen(tmp_path):
             assert yaw.input_value() == "37.25"
             assert yaw.evaluate("input => input.validity.valid")
             yaw.press("ArrowUp")
-            assert yaw.input_value() == "90.00"
+            assert yaw.input_value() == "45.00"
             yaw.press("ArrowDown")
             assert yaw.input_value() == "0.00"
             yaw.fill("37.25")
             yaw.hover()
             page.get_by_role(
                 "button", name="增大 parking_1 Yaw（°）", exact=True).click()
-            assert yaw.input_value() == "90.00"
+            assert yaw.input_value() == "45.00"
             yaw.hover()
             page.get_by_role(
                 "button", name="增大 parking_1 Yaw（°）", exact=True).click()
-            assert yaw.input_value() == "180.00"
+            assert yaw.input_value() == "90.00"
             yaw.hover()
             page.get_by_role(
                 "button", name="减小 parking_1 Yaw（°）", exact=True).click()
-            assert yaw.input_value() == "90.00"
+            assert yaw.input_value() == "45.00"
             yaw.fill("90")
             page.get_by_label("parking_1 Yaw（°）", exact=True).press("Tab")
             page.get_by_role("button", name="添加车位", exact=True).click()
@@ -581,42 +588,59 @@ def test_numeric_steps_parking_symbol_and_size_default(tmp_path):
             page.get_by_role("button", name="编辑", exact=True).click()
             page.get_by_role("button", name="窄路 lane", exact=True).click()
             value = page.get_by_label("parking_1 X", exact=True)
-            up = page.get_by_role("button", name="增大 parking_1 X", exact=True)
-            down = page.get_by_role(
-                "button", name="减小 parking_1 X", exact=True)
-            for initial in ["1.10", "1.90"]:
-                value.fill(initial)
-                value.hover()
-                up.click()
-                assert value.input_value() == "2.00"
-                value.hover()
-                up.click()
-                assert value.input_value() == "3.00"
-                value.fill(initial)
-                value.hover()
-                down.click()
-                assert value.input_value() == "1.00"
-            for initial, expected in [("-1.10", "-1.00"), ("-1.90", "-1.00"), ("2.00", "3.00")]:
-                value.fill(initial)
-                value.press("ArrowUp")
-                assert value.input_value() == expected
-            value.fill("-1.10")
-            value.press("ArrowDown")
-            assert value.input_value() == "-2.00"
+            yaw = page.get_by_label("parking_1 Yaw（°）", exact=True)
+            distance = page.get_by_label("提前暂停距离（m）", exact=True)
+
+            def adjust(control, method, direction, expected):
+                if method == "button":
+                    control.hover()
+                    label = "增大" if direction > 0 else "减小"
+                    page.get_by_role(
+                        "button", name=label + " " + control.get_attribute("aria-label"), exact=True).click()
+                elif method == "keyboard":
+                    control.press("ArrowUp" if direction > 0 else "ArrowDown")
+                else:
+                    control.hover()
+                    page.mouse.wheel(0, -100 if direction > 0 else 100)
+                playwright.expect(control).to_have_value(expected)
+
+            for method in ["button", "keyboard", "wheel"]:
+                for initial, larger, smaller in [
+                    ("0.05", "0.10", "0.00"),
+                    ("1.19", "1.20", "1.10"),
+                    ("-0.05", "0.00", "-0.10"),
+                    ("-1.11", "-1.10", "-1.20"),
+                    ("0.30", "0.40", "0.20"),
+                ]:
+                    value.fill(initial)
+                    adjust(value, method, 1, larger)
+                    value.fill(initial)
+                    adjust(value, method, -1, smaller)
+                value.fill("0.05")
+                adjust(value, method, 1, "0.10")
+                adjust(value, method, 1, "0.20")
+                for initial, larger, smaller in [
+                    ("5", "45.00", "0.00"),
+                    ("37.25", "45.00", "0.00"),
+                    ("-5", "0.00", "-45.00"),
+                    ("45", "90.00", "0.00"),
+                    ("-45", "0.00", "-90.00"),
+                ]:
+                    yaw.fill(initial)
+                    adjust(yaw, method, 1, larger)
+                    yaw.fill(initial)
+                    adjust(yaw, method, -1, smaller)
+                yaw.fill("5")
+                adjust(yaw, method, 1, "45.00")
+                adjust(yaw, method, 1, "90.00")
+                distance.fill("0.05")
+                adjust(distance, method, -1, "0.00")
+                adjust(distance, method, -1, "0.00")
+                adjust(distance, method, 1, "0.10")
             value.fill("1.20")
             value.press("Tab")
-            yaw = page.get_by_label("parking_1 Yaw（°）", exact=True)
-            yaw.fill("-10.00")
-            yaw.press("ArrowDown")
-            assert yaw.input_value() == "-90.00"
-            distance = page.get_by_label("提前暂停距离（m）", exact=True)
-            distance.fill("0.20")
-            distance.hover()
-            page.get_by_role("button", name="减小 提前暂停距离（m）", exact=True).click()
-            assert distance.input_value() == "0.00"
-            distance.hover()
-            page.get_by_role("button", name="减小 提前暂停距离（m）", exact=True).click()
-            assert distance.input_value() == "0.00"
+            distance.fill("0")
+            distance.press("Tab")
             geometry = page.evaluate("""async () => {
                 const {parkingShape, orientationFromDegrees} = await import('/static/geometry.js');
                 return [0, 90, 37].map(degrees => parkingShape({position: [2, 3, 0], orientation: orientationFromDegrees(degrees)}));
@@ -665,7 +689,7 @@ def test_nonconsecutive_ids_and_entrance_manager_reopen(tmp_path):
             page.get_by_role("button", name="窄路 lane", exact=True).click()
             page.get_by_role("button", name="适应视野", exact=True).click()
             assert page.get_by_role(
-                "button", name="添加通行口", exact=True).is_disabled()
+                "button", name="添加通行口", exact=True).is_enabled()
             playwright.expect(page.locator(".entrance-table tbody th")
                               ).to_have_text(["entrances_3", "entrances_4"])
             playwright.expect(page.locator(".parking-table thead th")).to_contain_text(
@@ -699,7 +723,7 @@ def test_nonconsecutive_ids_and_entrance_manager_reopen(tmp_path):
             assert page.locator(".entrance-table tbody tr").count() == 0
             page.get_by_role("button", name="保存标注", exact=True).click()
             playwright.expect(page.locator("#notice")
-                              ).to_contain_text("恰好包含两个通行口")
+                              ).to_contain_text("至少2个通行口")
             page.get_by_role("button", name="撤销", exact=True).click()
             playwright.expect(page.locator(
                 ".entrance-table tbody th")).to_have_text(["entrances_4"])
@@ -708,22 +732,28 @@ def test_nonconsecutive_ids_and_entrance_manager_reopen(tmp_path):
             playwright.expect(page.locator(".entrance-table tbody th")
                               ).to_have_text(["entrances_4", "entrances_5"])
             assert page.get_by_role(
-                "button", name="添加通行口", exact=True).is_disabled()
+                "button", name="添加通行口", exact=True).is_enabled()
             assert page.get_by_role("button", name="添加通行口", exact=True).get_attribute(
                 "aria-pressed") == "false"
+            page.get_by_role("button", name="添加通行口", exact=True).click()
+            page.mouse.click(*screen(page, 20, 75))
+            playwright.expect(page.locator(".entrance-table tbody th")).to_have_text(
+                ["entrances_4", "entrances_5", "entrances_6"]
+            )
             page.get_by_role("button", name="保存标注", exact=True).click()
             page.get_by_text("标注已保存", exact=True).wait_for()
             saved = json.loads(
                 (root / "map_regions.json").read_text())["corridors"][0]
             assert [e["id"] for e in saved["entrances"]] == [
-                "entrances_4", "entrances_5"]
+                "entrances_4", "entrances_5", "entrances_6"]
             assert [p["id"] for p in saved["parking"]] == [
                 "parking_7", "parking_12", "parking_17", "parking_22"]
             page.reload()
             wait_fit(page)
             page.get_by_role("button", name="窄路 lane", exact=True).click()
-            playwright.expect(page.locator(".entrance-table tbody th")
-                              ).to_have_text(["entrances_4", "entrances_5"])
+            playwright.expect(page.locator(".entrance-table tbody th")).to_have_text(
+                ["entrances_4", "entrances_5", "entrances_6"]
+            )
             assert not errors
         finally:
             browser.close()

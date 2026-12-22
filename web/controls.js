@@ -64,7 +64,7 @@ function stepNumber(input, direction) {
 export function numberInput(value, label, { angle = false, min } = {}) {
     const input = element("input");
     Object.assign(input, { type: "number", required: true, step: "any", value: Number(value).toFixed(2) });
-    input.dataset.step = angle ? "90" : "1";
+    input.dataset.step = angle ? "45" : "0.1";
     if (min !== undefined) input.min = min;
     input.setAttribute("aria-label", label);
     input.addEventListener("keydown", event => {
@@ -80,6 +80,11 @@ export function numberInput(value, label, { angle = false, min } = {}) {
 
 export function numberControl(input) {
     const control = element("div", undefined, "number-control");
+    control.addEventListener("wheel", event => {
+        if (!event.deltaY || input.disabled) return;
+        event.preventDefault();
+        stepNumber(input, event.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
     const arrows = element("span", undefined, "number-arrows");
     for (const [direction, label, glyph] of [[1, "增大", "▴"], [-1, "减小", "▾"]]) {
         const arrow = button(glyph, () => stepNumber(input, direction));

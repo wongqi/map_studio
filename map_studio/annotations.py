@@ -162,8 +162,8 @@ def corridor_fields(region, entry, existing, grid, rasters, for_save):
     distance = entry.get("approach_distance_m", 0.0)
     if not number(distance) or distance < 0:
         raise ValueError("approach_distance_m：须为有限非负数")
-    if not isinstance(entrances, list) or len(entrances) > 2 or (for_save and len(entrances) != 2):
-        raise ValueError("entrances：须为数组，保存时恰好包含两个通行口，最多2个")
+    if not isinstance(entrances, list) or len(entrances) > 64 or (for_save and len(entrances) < 2):
+        raise ValueError("entrances：须为数组，保存时至少2个通行口，最多64个")
     sides, identifiers = [], set()
     for index_in_array, entrance in enumerate(entrances):
         path = f"entrances[{index_in_array}]"
@@ -180,8 +180,8 @@ def corridor_fields(region, entry, existing, grid, rasters, for_save):
             raise ValueError(
                 f"{path}.edge_index：须为0至{len(polygon) - 1}的整数，请选择通行口对应的边")
         sides.append(index)
-    if len(sides) == 2 and (sides[0] - sides[1]) % len(polygon) in (0, 1, len(polygon) - 1):
-        raise ValueError("entrances[].edge_index：两个通行口须位于不同且不相邻的边")
+    if len(set(sides)) != len(sides):
+        raise ValueError("entrances[].edge_index：通行口不得重复使用同一条边")
     for other in existing:
         if other["map_id"] == region["map_id"]:
             shape = other["polygon"]

@@ -99,7 +99,7 @@ const canvas = new MapCanvas($("map-canvas"), {
     endShape: () => {
         const region = currentRegion();
         if (shapeBefore && region && JSON.stringify(shapeBefore.regions) !== JSON.stringify(state.regions)) {
-            const error = validateOutline(region, region.polygon);
+            const error = polygonError(region.polygon);
             if (error) {
                 state.regions = shapeBefore.regions;
                 notice(error);
@@ -298,21 +298,11 @@ function selectPart(part) {
     render();
 }
 
-function entrancesAreAdjacent(first, second, count) {
-    if (first === null || second === null) return false;
-    const gap = Math.abs(first - second);
-    return gap <= 1 || gap === count - 1;
-}
-
-function validateOutline(region, polygon) {
-    return polygonError(polygon, region.entrances ? 4 : 3);
-}
-
 function pickEntrance(index) {
     const region = currentRegion();
-    if (!region || region.entrances.length >= 2) return;
-    if (region.entrances.some(other => entrancesAreAdjacent(other.edge_index, index, region.polygon.length))) {
-        notice("通行口须位于不同且不相邻的边。");
+    if (!region || region.entrances.length >= 64 || region.entrances.length >= region.polygon.length) return;
+    if (region.entrances.some(other => other.edge_index === index)) {
+        notice("该边已配置通行口，请选择其他边。");
         return;
     }
     change(() => {
@@ -333,7 +323,7 @@ function insertVertex() {
     const midpoint = a.map((value, axis) => (value + b[axis]) / 2);
     const polygon = region.polygon.slice();
     polygon.splice(index + 1, 0, midpoint);
-    const error = validateOutline(region, polygon);
+    const error = polygonError(polygon);
     if (error) { notice(error); return; }
     let reselect = false;
     change(() => {
@@ -352,7 +342,7 @@ function insertVertex() {
 function canDeleteVertex() {
     const region = currentRegion();
     return !state.tool && state.part?.kind === "vertex" &&
-        region && region.polygon.length > (region.entrances ? 4 : 3);
+        region && region.polygon.length > 3;
 }
 
 function deleteVertex() {
@@ -362,7 +352,7 @@ function deleteVertex() {
     const previous = (index - 1 + region.polygon.length) % region.polygon.length;
     const polygon = region.polygon.slice();
     polygon.splice(index, 1);
-    const error = validateOutline(region, polygon);
+    const error = polygonError(polygon);
     if (error) { notice(error); return; }
     let reselect = false;
     change(() => {
@@ -371,12 +361,6 @@ function deleteVertex() {
             region.entrances = region.entrances.filter(entrance => {
                 if ([index, previous].includes(entrance.edge_index)) { reselect = true; return false; }
                 if (entrance.edge_index > index) entrance.edge_index--;
-                return true;
-            }).filter((entrance, i, entrances) => {
-                if (entrances.slice(0, i).some(other => entrancesAreAdjacent(other.edge_index, entrance.edge_index, polygon.length))) {
-                    reselect = true;
-                    return false;
-                }
                 return true;
             });
         }
@@ -410,11 +394,11 @@ function bindNumber(input, update) {
 function renderEntrances(panel, region, editing) {
     const add = editing ? button("添加通行口", () => setTool("entrances")) : null;
     if (add) {
-        add.disabled = region.entrances.length >= 2;
+        add.disabled = region.entrances.length >= 64 || region.entrances.length >= region.polygon.length;
         add.setAttribute("aria-pressed", state.tool === "entrances");
         add.title = "点击地图上的一条边添加通行口";
     }
-    const section = propertySection("通行口", region.entrances.length + " / 2 个 · 所在边须互不相邻", add);
+    const section = propertySection("通行口", region.entrances.length + " / 64 个 · 至少 2 个 · 每边一个", add);
     const { container, body } = dataTable("通行口管理", "entrance-table", [
         ["通行口", "item-id"], ["所在边"], ...(editing ? [["操作", "item-actions"]] : []),
     ]);
