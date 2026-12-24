@@ -39,6 +39,25 @@ def check_fields(value, required, optional=(), *, path):
         raise ValueError(f"{path}：缺少字段 {', '.join(sorted(missing))}")
 
 
+def optional_name(value, path):
+    if "name" not in value:
+        return {}
+    name = value["name"]
+    if not isinstance(name, str) or len(name) > 128 or any(ord(c) < 32 for c in name):
+        raise ValueError(f"{path}.name：须为不超过128字符的单行文本")
+    return {"name": name.strip()}
+
+
+def validate_yaw(value, orientation, path):
+    if not number(value):
+        raise ValueError(f"{path}.yaw_deg：须为有限数值，单位为度")
+    x, y, z, w = orientation
+    degrees = math.degrees(math.atan2(
+        2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+    if abs(math.remainder(value - degrees, 360)) > 0.01:
+        raise ValueError(f"{path}.yaw_deg：与 orientation 的偏航角不一致")
+
+
 def read_regions(root):
     path = root / FILENAME
     if path.is_symlink():
@@ -85,8 +104,9 @@ def canonical_regions(value, package, *, for_save=True):
             map_id = entry.get("map_id") if isinstance(entry, dict) else None
             try:
                 required, optional = fields[layer]
-                check_fields(entry, {"id", "map_id", "polygon"} |
-                             required, optional, path=f"{layer}[{entry_index}]")
+                check_fields(
+                    entry, {"id", "map_id", "polygon"} | required, optional | {"name"}, path=f"{layer}[{entry_index}]"
+                )
                 if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key) or key in ids:
                     raise ValueError("id：须在同一图层内唯一，长度1～64，仅含字母、数字、下划线或短横线")
                 if not isinstance(map_id, str) or map_id not in package.grids:
@@ -108,7 +128,8 @@ def canonical_regions(value, package, *, for_save=True):
                     raise ValueError("polygon：" + str(error)) from error
                 if not all(grid.contains(point) for point in polygon):
                     raise ValueError("polygon：顶点超出地图范围")
-                region = {"id": key, "map_id": map_id, "polygon": polygon}
+                region = {
+                    "id": key, **optional_name(entry, layer), "map_id": map_id, "polygon": polygon}
                 if layer == "sizes":
                     size = entry.get("max_body_size")
                     if size not in ("small", "medium", "large"):
@@ -164,10 +185,11 @@ def corridor_fields(region, entry, existing, grid, rasters, for_save):
         raise ValueError("approach_distance_m：须为有限非负数")
     if not isinstance(entrances, list) or len(entrances) > 64 or (for_save and len(entrances) < 2):
         raise ValueError("entrances：须为数组，保存时至少2个通行口，最多64个")
-    sides, identifiers = [], set()
+    sides, identifiers, clean_entrances = [], set(), []
     for index_in_array, entrance in enumerate(entrances):
         path = f"entrances[{index_in_array}]"
-        check_fields(entrance, {"id", "edge_index"}, path=path)
+        check_fields(entrance, {"id", "edge_index"}, {"name"}, path=path)
+        name = optional_name(entrance, path)
         if (
             not isinstance(entrance["id"], str)
             or not re.fullmatch(r"entrances_[1-9][0-9]*", entrance["id"])
@@ -180,6 +202,8 @@ def corridor_fields(region, entry, existing, grid, rasters, for_save):
             raise ValueError(
                 f"{path}.edge_index：须为0至{len(polygon) - 1}的整数，请选择通行口对应的边")
         sides.append(index)
+        clean_entrances.append(
+            {"id": entrance["id"], **name, "edge_index": index})
     if len(set(sides)) != len(sides):
         raise ValueError("entrances[].edge_index：通行口不得重复使用同一条边")
     for other in existing:
@@ -200,15 +224,15 @@ def corridor_fields(region, entry, existing, grid, rasters, for_save):
             if not grid.is_free([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], rasters[grid.image]):
                 raise ValueError(f"entrances.{name}.edge_index：通行口中心不在可通行栅格")
     region["approach_distance_m"] = distance
-    region["entrances"] = [
-        {"id": e["id"], "edge_index": e["edge_index"]} for e in entrances]
+    region["entrances"] = clean_entrances
     parking = entry.get("parking")
     if not isinstance(parking, list) or len(parking) > 64 or (for_save and len(parking) < 4):
         raise ValueError("parking：每条窄路至少需要四个共享车位，最多64个，须为数组")
     clean_parking, parking_ids = [], set()
     for index, point in enumerate(parking):
         path = f"parking[{index}]"
-        check_fields(point, {"id", "position", "orientation"}, path=path)
+        check_fields(point, {"id", "position", "orientation"}, {
+                     "name", "yaw_deg"}, path=path)
         if (
             not isinstance(point["id"], str)
             or not re.fullmatch(r"parking_[1-9][0-9]*", point["id"])
@@ -227,12 +251,21 @@ def corridor_fields(region, entry, existing, grid, rasters, for_save):
             or not math.isclose(math.hypot(*orientation), 1.0, rel_tol=0, abs_tol=1e-5)
         ):
             raise ValueError(f"{path}.orientation：须为单位四元数 [qx, qy, qz, qw]")
+        if "yaw_deg" in point:
+            validate_yaw(point["yaw_deg"], orientation, path)
         if not grid.contains(position) or location(polygon, position) != -1:
             raise ValueError(f"{path}.position：须位于地图范围内、窄路区域外")
         if for_save and not grid.is_free(position, rasters[grid.image]):
             raise ValueError(f"{path}.position：不在可通行栅格")
         clean_parking.append(
-            {"id": point["id"], "position": position, "orientation": orientation})
+            {
+                "id": point["id"],
+                **optional_name(point, path),
+                "position": position,
+                "orientation": orientation,
+                **({"yaw_deg": point["yaw_deg"]} if "yaw_deg" in point else {}),
+            }
+        )
     region["parking"] = clean_parking
 
 

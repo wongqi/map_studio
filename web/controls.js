@@ -39,13 +39,14 @@ export function summary(rows) {
     return list;
 }
 
-export function propertySection(title, description, action = null) {
+export function propertySection(title, action = null, count = "") {
     const section = element("section", undefined, "property-section");
     const header = element("div", undefined, "property-header");
-    header.append(element("h3", title));
+    const heading = element("h3", title);
+    if (count) heading.append(element("span", count, "count"));
+    header.append(heading);
     if (action) header.append(action);
     section.append(header);
-    if (description) section.append(element("p", description, "property-description"));
     return section;
 }
 

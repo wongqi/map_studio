@@ -24,7 +24,7 @@ def fixture_map(root, name="map_000", origin=(0, 0, 0)):
 
 
 def regions(grid):
-    return {
+    value = {
         "maps": {"map_000": grid.metadata},
         "corridors": [
             {
@@ -59,6 +59,13 @@ def regions(grid):
                 [1, 2], [3, 2], [3, 4]], "transition_ids": ["tp"]}
         ],
     }
+
+    for region in value["corridors"]:
+        for point in region["parking"]:
+            x, y, z, w = point["orientation"]
+            point["yaw_deg"] = math.degrees(math.atan2(
+                2 * (w * z + x * y), 1 - 2 * (y * y + z * z)))
+    return value
 
 
 @pytest.fixture
@@ -226,6 +233,7 @@ def test_parking_preserves_quaternion_and_rejects_unknown_fields(workspace):
     value = regions(package.grids["map_000"])
     parking = value["corridors"][0]["parking"][0]
     parking["orientation"] = [0.5, -0.5, 0.5, -0.5]
+    parking["yaw_deg"] = -90
     result = canonical_regions(value, package)
     assert result["corridors"][0]["parking"][0]["orientation"] == parking["orientation"]
     parking["yaw"] = 0
@@ -261,7 +269,7 @@ def test_parking_is_shared_and_entrance_array_order_preserves_identity(workspace
     region["parking"].reverse()
     restored = canonical_regions(config, package)["corridors"][0]
     assert [p["id"] for p in restored["parking"]] == identities[::-1]
-    assert all(set(p) == {"id", "position", "orientation"}
+    assert all(set(p) == {"id", "position", "orientation", "yaw_deg"}
                for p in restored["parking"])
 
 
@@ -375,6 +383,40 @@ def test_pcd_reports_invalid_ascii_data(tmp_path, payload, message):
         load_pcd_xyz(path)
 
 
+@pytest.mark.parametrize(
+    "dimensions, diagnostic",
+    [
+        ("POINTS\n", "POINTS"),
+        ("WIDTH\n", "WIDTH"),
+        ("POINTS 1\nHEIGHT\n", "HEIGHT"),
+        ("POINTS 1 2\n", "POINTS"),
+        ("POINTS one\n", "POINTS"),
+        ("WIDTH -1\nHEIGHT -1\n", "WIDTH"),
+        ("POINTS 1\nWIDTH 2\nHEIGHT 1\n", "POINTS 与 WIDTH"),
+        ("", "缺少 POINTS 或 WIDTH"),
+    ],
+)
+def test_pcd_rejects_invalid_dimensions(tmp_path, dimensions, diagnostic):
+    path = tmp_path / "PGO.pcd"
+    path.write_text("FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\n" +
+                    dimensions + "DATA ascii\n1 2 3\n")
+    with pytest.raises(ValueError, match=diagnostic):
+        load_pcd_xyz(path)
+
+
+def test_invalid_pointcloud_returns_error_without_breaking_map_view(http):
+    root, request = http
+    cloud = root / "PGO.pcd"
+    cloud.write_text(
+        "FIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nPOINTS\nDATA binary\n")
+    status, body = request("/api/pointcloud?package=%E5%B1%95%E5%8E%85")
+    assert status == 400
+    assert "POINTS" in json.loads(body)["error"]
+    assert request("/api/scene?package=%E5%B1%95%E5%8E%85")[0] == 200
+    assert request(
+        "/api/image?package=%E5%B1%95%E5%8E%85&map=map_000")[0] == 200
+
+
 def test_annotations_reject_unknown_root_fields_and_default_to_zero_distance(workspace):
     root, _ = workspace
     package = MapPackage(root)
@@ -384,3 +426,93 @@ def test_annotations_reject_unknown_root_fields_and_default_to_zero_distance(wor
     value["revision"] = 1
     with pytest.raises(ValueError, match="未知字段.*revision"):
         canonical_regions(value, package)
+
+
+def test_names_are_optional_unicode_and_do_not_change_identity(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    for layer in ("corridors", "sizes", "stairs"):
+        value[layer][0]["name"] = "中文别名 · " + layer
+    region = value["corridors"][0]
+    region["entrances"][0]["name"] = "东侧入口"
+    region["parking"][0]["name"] = "一号车位"
+    region["parking"][1]["name"] = ""
+    clean = canonical_regions(value, package)
+    assert clean["corridors"][0]["id"] == "lane"
+    assert clean["corridors"][0]["name"] == "中文别名 · corridors"
+    assert clean["corridors"][0]["entrances"][0]["name"] == "东侧入口"
+    assert clean["corridors"][0]["parking"][0]["name"] == "一号车位"
+    assert "name" not in clean["corridors"][0]["parking"][2]
+
+
+@pytest.mark.parametrize("name", [None, 123, [], "a" * 129, "名称\n换行"])
+@pytest.mark.parametrize("kind", ["region", "entrance", "parking"])
+def test_invalid_display_names_report_field(workspace, name, kind):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    target = value["corridors"][0]
+    if kind != "region":
+        target = target["entrances" if kind == "entrance" else "parking"][0]
+    target["name"] = name
+    with pytest.raises(ValueError, match="name"):
+        canonical_regions(value, package)
+
+
+@pytest.mark.parametrize(
+    "yaw,valid",
+    [
+        (None, False),
+        (True, False),
+        ("0", False),
+        (float("inf"), False),
+        (90, False),
+        (0, True),
+        (360, True),
+        (-360, True),
+        (0.005, True),
+    ],
+)
+def test_optional_yaw_has_explicit_units_and_matches_quaternion(workspace, yaw, valid):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    value["corridors"][0]["parking"][0]["yaw_deg"] = yaw
+    if valid:
+        assert canonical_regions(value, package)[
+            "corridors"][0]["parking"][0]["yaw_deg"] == yaw
+    else:
+        with pytest.raises(ValueError, match="yaw_deg"):
+            canonical_regions(value, package)
+
+
+def test_missing_optional_yaw_is_not_generated_on_read_or_save(workspace):
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    for point in value["corridors"][0]["parking"]:
+        point.pop("yaw_deg")
+    for for_save in (False, True):
+        clean = canonical_regions(value, package, for_save=for_save)
+        assert all(
+            "yaw_deg" not in p for p in clean["corridors"][0]["parking"])
+
+
+def test_saved_name_immediately_follows_id_even_when_input_order_differs(workspace):
+    from map_studio.annotations import save_regions
+
+    root, _ = workspace
+    package = MapPackage(root)
+    value = regions(package.grids["map_000"])
+    for layer in ("corridors", "sizes", "stairs"):
+        value[layer][0]["name"] = "中文别名"
+    corridor = value["corridors"][0]
+    for item in corridor["entrances"] + corridor["parking"]:
+        item["name"] = "中文名称"
+    save_regions(root, value, package)
+    saved = json.loads((root / "map_regions.json").read_text())
+    for layer in ("corridors", "sizes", "stairs"):
+        assert list(saved[layer][0])[:2] == ["id", "name"]
+    for item in saved["corridors"][0]["entrances"] + saved["corridors"][0]["parking"]:
+        assert list(item)[:2] == ["id", "name"]

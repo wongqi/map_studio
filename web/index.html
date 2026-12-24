@@ -6,6 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="studio-token" content="__STUDIO_TOKEN__">
     <title>Map Studio · 地图工作台</title>
+    <script src="/static/theme.js"></script>
     <link rel="stylesheet" href="/static/studio.css">
     <script type="module" src="/static/studio.js"></script>
 </head>
@@ -20,6 +21,15 @@
             <label>子地图<select id="maps" aria-label="子地图"></select></label>
         </div>
         <div class="top-actions">
+            <button id="theme-toggle" class="theme-toggle" type="button" aria-label="切换为深色" title="切换为深色">
+                <svg class="theme-moon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M20.5 14A8.7 8.7 0 0 1 10 3.5 8.7 8.7 0 1 0 20.5 14Z" />
+                </svg>
+                <svg class="theme-sun" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5" />
+                </svg>
+            </button>
             <div class="switch" role="group" aria-label="工作模式">
                 <button id="view-mode" aria-pressed="true">查看</button><button id="edit-mode" aria-pressed="false"
                     disabled>编辑</button>
@@ -118,33 +128,32 @@
                     <option value="stairs">楼梯</option>
                 </select>
             </label>
-            <div class="dialog-actions"><button value="cancel">取消</button><button class="primary"
-                    value="draw">开始绘制</button></div>
+            <div class="dialog-actions"><button class="primary" value="draw">确定</button><button value="cancel"
+                    formnovalidate>取消</button></div>
         </form>
     </dialog>
     <dialog id="unfinished" aria-labelledby="unfinished-title">
         <form method="dialog">
-            <h2 id="unfinished-title">矩形尚未完成</h2>
+            <h2 id="unfinished-title">放弃当前绘制？</h2>
             <div class="dialog-actions">
-                <button value="stay" autofocus>继续绘制</button>
-                <button value="discard">取消绘制并切换</button>
+                <button class="primary" value="discard">确定</button>
+                <button value="stay" autofocus>取消</button>
             </div>
         </form>
     </dialog>
-    <dialog id="region-rename" aria-labelledby="region-rename-title">
+    <dialog id="item-rename" aria-labelledby="item-rename-title">
         <form method="dialog">
-            <h2 id="region-rename-title">重命名区域</h2>
-            <label class="field">区域 ID<input id="region-id" type="text" maxlength="64" required
-                    pattern="[A-Za-z0-9_\-]{1,64}" autofocus></label>
-            <div class="dialog-actions"><button value="cancel" formnovalidate>取消</button><button class="primary"
-                    value="rename">确认重命名</button></div>
+            <h2 id="item-rename-title">重命名区域</h2>
+            <label class="field">名称<input id="item-name" type="text" maxlength="128" autofocus></label>
+            <div class="dialog-actions"><button class="primary" value="rename">确定</button><button value="cancel"
+                    formnovalidate>取消</button></div>
         </form>
     </dialog>
     <dialog id="unsaved" aria-labelledby="unsaved-title">
         <form method="dialog">
-            <h2 id="unsaved-title">标注尚未保存</h2>
-            <div class="dialog-actions"><button value="stay" autofocus>继续编辑</button><button
-                    value="discard">放弃更改</button><button class="primary" value="save">保存并切换</button></div>
+            <h2 id="unsaved-title">保存更改？</h2>
+            <div class="dialog-actions"><button class="primary" value="save">保存</button><button
+                    value="discard">不保存</button><button value="stay" autofocus>取消</button></div>
         </form>
     </dialog>
 </body>

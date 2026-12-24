@@ -1,4 +1,4 @@
-"""Map-local centre-point geometry; ports are finite polygon edges."""
+"""Map-local geometry; entrances are finite polygon edges."""
 
 import math
 

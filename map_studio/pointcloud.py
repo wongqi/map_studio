@@ -87,21 +87,37 @@ def load_pcd_xyz(path: Path, max_points: int = 150_000) -> np.ndarray:
     if type(max_points) is not int or max_points < 1:
         raise ValueError("点云显示点数上限须为正整数")
     header, offset = _pcd_header(path)
-    mode = header.get("DATA", [""])[0].lower()
+    mode = header["DATA"][0].lower()
+    if mode not in {"ascii", "binary", "binary_compressed"}:
+        raise ValueError(f"PCD 的 DATA 类型无效：{mode}")
+    dimensions = {}
+    for name in ("POINTS", "WIDTH", "HEIGHT"):
+        if name not in header:
+            continue
+        values = header[name]
+        if len(values) != 1:
+            raise ValueError(f"PCD 的 {name} 字段须包含一个非负整数")
+        try:
+            dimensions[name] = int(values[0])
+        except ValueError as error:
+            raise ValueError(f"PCD 的 {name} 字段须包含一个非负整数") from error
+        if dimensions[name] < 0:
+            raise ValueError(f"PCD 的 {name} 字段须包含一个非负整数")
+    if not {"POINTS", "WIDTH"} & dimensions.keys():
+        raise ValueError("PCD 缺少 POINTS 或 WIDTH 字段")
+    points = dimensions.get("POINTS", dimensions.get(
+        "WIDTH", 0) * dimensions.get("HEIGHT", 1))
+    if "POINTS" in dimensions and "WIDTH" in dimensions and points != dimensions["WIDTH"] * dimensions.get("HEIGHT", 1):
+        raise ValueError("PCD 的 POINTS 与 WIDTH × HEIGHT 不符")
     fields = header.get("FIELDS", [])
     sizes = [int(value) for value in header.get("SIZE", [])]
     types = header.get("TYPE", [])
     counts = [int(value) for value in header.get("COUNT", ["1"] * len(fields))]
-    points = (
-        int(header["POINTS"][0])
-        if "POINTS" in header
-        else int(header.get("WIDTH", ["0"])[0]) * int(header.get("HEIGHT", ["1"])[0])
-    )
     if not fields or len(set(fields)) != len(fields) or not len(fields) == len(sizes) == len(types) == len(counts):
         raise ValueError("PCD 字段定义不完整或重复")
     if not {"x", "y", "z"}.issubset(fields):
         raise ValueError("PCD 缺少 x、y、z 字段")
-    if points < 0 or any(size <= 0 or count <= 0 for size, count in zip(sizes, counts)):
+    if any(size <= 0 or count <= 0 for size, count in zip(sizes, counts)):
         raise ValueError("PCD 字段长度或点数无效")
     if any(counts[fields.index(axis)] != 1 for axis in ("x", "y", "z")):
         raise ValueError("PCD 的 x、y、z 字段须各包含一个数值")
@@ -169,8 +185,6 @@ def load_pcd_xyz(path: Path, max_points: int = 150_000) -> np.ndarray:
             cursor += byte_count
         xyz = np.column_stack((arrays["x"], arrays["y"], arrays["z"])).astype(
             np.float32, copy=False)
-    else:
-        raise ValueError(f"PCD 的 DATA 类型无效：{mode}")
     xyz = xyz[np.isfinite(xyz).all(axis=1)]
     if len(xyz) > max_points:
         xyz = xyz[np.linspace(0, len(xyz) - 1, max_points, dtype=np.int64)]

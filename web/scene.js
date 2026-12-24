@@ -28,7 +28,6 @@ export class MapScene {
         this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
         host.append(this.renderer.domElement);
         this.scene = new THREE.Scene();
-        this.scene.background = new THREE.Color("#e8eff8");
         this.camera = new THREE.PerspectiveCamera(42, 1, .05, 10000);
         this.camera.up.set(0, 0, 1);
         this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -54,6 +53,15 @@ export class MapScene {
             if (hit) selectLink(hit.object.userData.link);
         });
         new ResizeObserver(() => this.resize()).observe(host);
+        this.setTheme();
+    }
+
+    setTheme() {
+        const style = getComputedStyle(document.documentElement);
+        this.scene.background = new THREE.Color(style.getPropertyValue("--scene-background").trim());
+        this.relationships.children.forEach(object => object.material.color.set(style.getPropertyValue("--scene-lines").trim()));
+        this.cloud.children.forEach(object => object.material.color.set(style.getPropertyValue("--scene-cloud").trim()));
+        this.render();
     }
 
     resize() {
@@ -107,6 +115,7 @@ export class MapScene {
             mark.userData.link = link;
             this.portals.add(mark);
         }
+        this.setTheme();
         this.fit();
         if (scene.pointcloud) {
             fetch(asset("pointcloud")).then(async response => {
@@ -119,7 +128,7 @@ export class MapScene {
                 this.cloud.add(new THREE.Points(geometry, new THREE.PointsMaterial({
                     color: "#526d8b", size: .045, transparent: true, opacity: .68,
                 })));
-                this.render();
+                this.setTheme();
             }).catch(error => { if (this.key === key) onCloudError(error.message); });
         }
     }

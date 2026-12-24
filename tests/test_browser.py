@@ -46,7 +46,8 @@ def drag_box(page, a, b):
 def add_region(page, layer):
     page.get_by_role("button", name="新增区域", exact=True).click()
     page.locator("#region-layer").select_option(layer)
-    page.get_by_role("button", name="开始绘制").click()
+    page.locator("#region-create").get_by_role("button",
+                                               name="确定", exact=True).click()
     playwright.expect(page.locator("#drawing-help")).to_contain_text("拖动绘制矩形")
 
 
@@ -196,11 +197,13 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             assert insert_vertex.is_disabled() and remove_vertex.is_disabled()
             add_region(page, "sizes")
             page.locator("#maps").select_option("map_001")
-            page.get_by_role("button", name="继续绘制").click()
+            page.locator("#unfinished").get_by_role(
+                "button", name="取消", exact=True).click()
             playwright.expect(page.locator("#unfinished")).to_be_hidden()
             playwright.expect(page.locator("#maps")).to_have_value("map_000")
             page.locator("#maps").select_option("map_001")
-            page.get_by_role("button", name="取消绘制并切换").click()
+            page.locator("#unfinished").get_by_role(
+                "button", name="确定", exact=True).click()
             playwright.expect(page.locator("#maps")).to_have_value("map_001")
             switch_maps(page, "map_000")
             assert insert_vertex.is_disabled() and remove_vertex.is_disabled()
@@ -327,11 +330,9 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             page.keyboard.up("Shift")
             page.get_by_role("button", name="重命名区域 stairs_1",
                              exact=True).click()
-            page.get_by_label("区域 ID", exact=True).fill("stairs")
-            page.get_by_role("button", name="确认重命名", exact=True).click()
-            assert page.locator("#region-rename").is_visible()
-            page.get_by_label("区域 ID", exact=True).fill("stairs_east")
-            page.get_by_role("button", name="确认重命名", exact=True).click()
+            page.get_by_label("名称", exact=True).fill("stairs_east")
+            page.locator("#item-rename").get_by_role("button",
+                                                     name="确定", exact=True).click()
             page.get_by_role("button", name="楼梯 stairs_east",
                              exact=True).wait_for()
             page.get_by_role("button", name="删除区域 stairs", exact=True).click()
@@ -357,7 +358,8 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             page.get_by_role("button", name="楼梯 stairs_east",
                              exact=True).click()
             page.get_by_role("button", name="查看", exact=True).click()
-            page.get_by_role("button", name="继续编辑", exact=True).click()
+            page.locator("#unsaved").get_by_role(
+                "button", name="取消", exact=True).click()
             assert page.get_by_role("button", name="保存标注").is_visible()
             page.get_by_role("button", name="保存标注").click()
             page.get_by_text("标注已保存", exact=True).wait_for()
@@ -372,7 +374,8 @@ def test_chromium_view_edit_and_reopen(tmp_path):
             assert region["parking"][0]["orientation"] == pytest.approx(
                 [0, 0, 2**-0.5, 2**-0.5])
             assert file["corridors"][-1]["approach_distance_m"] == 0
-            assert file["stairs"][-1]["id"] == "stairs_east"
+            assert file["stairs"][-1]["id"] == "stairs_1"
+            assert file["stairs"][-1]["name"] == "stairs_east"
             assert file["stairs"][-1]["transition_ids"] == ["tp"]
             polygon = file["stairs"][-1]["polygon"]
             assert len(polygon) == 5
@@ -422,6 +425,7 @@ def test_parking_edit_drag_delete_and_reopen(tmp_path):
     untouched = annotations["corridors"][0]["parking"][3]
     untouched["position"] = [1.876543, 3.567891, 2.123456]
     untouched["orientation"] = [0.5, -0.5, 0.5, -0.5]
+    untouched["yaw_deg"] = -90
     (root / "map_regions.json").write_text(json.dumps(annotations))
     before = hashes(root)
     errors = []
@@ -441,7 +445,7 @@ def test_parking_edit_drag_delete_and_reopen(tmp_path):
             drag_box(page, screen(page, 12, 95), screen(page, 12, 96))
             assert page.locator("#map-canvas").bounding_box() == box
             playwright.expect(page.locator(".property-header h3")
-                              ).to_have_text(["暂停距离", "通行口", "车位"])
+                              ).to_contain_text(["暂停距离", "通行口", "车位"])
             assert page.get_by_role(
                 "button", name="parking_1", exact=True).count() == 0
             distance = page.get_by_label("提前暂停距离（m）", exact=True)
@@ -596,7 +600,8 @@ def test_numeric_steps_parking_symbol_and_size_default(tmp_path):
                     control.hover()
                     label = "增大" if direction > 0 else "减小"
                     page.get_by_role(
-                        "button", name=label + " " + control.get_attribute("aria-label"), exact=True).click()
+                        "button", name=label + " " + control.get_attribute("aria-label"), exact=True
+                    ).click()
                 elif method == "keyboard":
                     control.press("ArrowUp" if direction > 0 else "ArrowDown")
                 else:
@@ -812,8 +817,10 @@ def test_save_validation_draft_switch_and_large_identifiers(tmp_path):
                               ).to_contain_text("请先完成绘制")
             assert path.read_bytes() == before
             page.get_by_role("button", name="查看", exact=True).click()
-            page.get_by_role("button", name="取消绘制并切换", exact=True).click()
-            page.get_by_role("button", name="保存并切换", exact=True).click()
+            page.locator("#unfinished").get_by_role(
+                "button", name="确定", exact=True).click()
+            page.locator("#unsaved").get_by_role(
+                "button", name="保存", exact=True).click()
             playwright.expect(page.get_by_role("button", name="查看", exact=True)).to_have_attribute(
                 "aria-pressed", "true"
             )
@@ -824,5 +831,291 @@ def test_save_validation_draft_switch_and_large_identifiers(tmp_path):
             assert saved["corridors"][0]["parking"][-1]["id"] == "parking_9007199254740993"
             assert not errors
         finally:
+            browser.close()
+            server.shutdown()
+
+
+def test_chinese_names_optional_yaw_and_stable_ids(tmp_path):
+    root = tmp_path / "名称样例"
+    fixture_map(root)
+    value = regions(MapPackage(root).grids["map_000"])
+    value["stairs"] = []
+    region = value["corridors"][0]
+    region["name"] = "东侧窄路"
+    region["entrances"][0]["name"] = "东侧入口"
+    for point in region["parking"]:
+        point.pop("yaw_deg")
+    (root / "map_regions.json").write_text(json.dumps(value, ensure_ascii=False))
+    errors = []
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None)
+        page = browser.new_page(viewport={"width": 1100, "height": 800})
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        try:
+            page.goto(f"http://127.0.0.1:{server.server_port}")
+            wait_fit(page)
+            page.get_by_role("button", name="窄路 东侧窄路", exact=True).click()
+            assert page.get_by_role(
+                "button", name="窄路 lane", exact=True).count() == 0
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="重命名区域 东侧窄路", exact=True).click()
+            page.get_by_label("名称", exact=True).fill("中文区域名称")
+            page.locator("#item-rename").get_by_role("button",
+                                                     name="确定", exact=True).click()
+            page.get_by_role("button", name="重命名通行口 东侧入口", exact=True).click()
+            page.get_by_label("名称", exact=True).fill("左侧入口")
+            page.locator("#item-rename").get_by_role("button",
+                                                     name="确定", exact=True).click()
+            page.get_by_role("button", name="重命名车位 parking_1",
+                             exact=True).click()
+            page.get_by_label("名称", exact=True).fill("一号车位")
+            page.locator("#item-rename").get_by_role("button",
+                                                     name="确定", exact=True).click()
+            yaw = page.get_by_label("一号车位 Yaw（°）", exact=True)
+            yaw.fill("45")
+            yaw.press("Tab")
+            page.get_by_role("button", name="保存标注", exact=True).click()
+            page.get_by_text("标注已保存", exact=True).wait_for()
+            saved = json.loads(
+                (root / "map_regions.json").read_text())["corridors"][0]
+            assert saved["id"] == "lane" and saved["name"] == "中文区域名称"
+            assert saved["entrances"][0]["id"] == "entrances_1" and saved["entrances"][0]["name"] == "左侧入口"
+            assert saved["parking"][0]["id"] == "parking_1" and saved["parking"][0]["name"] == "一号车位"
+            assert saved["parking"][0]["yaw_deg"] == 45
+            assert saved["parking"][0]["orientation"] == pytest.approx(
+                [0, 0, math.sin(math.pi / 8), math.cos(math.pi / 8)]
+            )
+            assert "yaw_deg" not in saved["parking"][1]
+            page.reload()
+            wait_fit(page)
+            page.get_by_role("button", name="窄路 中文区域名称", exact=True).click()
+            page.get_by_role("button", name="编辑", exact=True).click()
+            page.get_by_role("button", name="重命名车位 一号车位", exact=True).click()
+            page.get_by_label("名称", exact=True).fill("")
+            page.locator("#item-rename").get_by_role("button",
+                                                     name="确定", exact=True).click()
+            page.get_by_role("button", name="重命名车位 parking_1",
+                             exact=True).wait_for()
+            assert not errors
+            page.screenshot(
+                path=str(tmp_path / "names_editor.png"), full_page=True)
+        finally:
+            browser.close()
+            server.shutdown()
+
+
+def test_unified_actions_dialogs_and_themes(tmp_path):
+    root = tmp_path / "主题与布局"
+    fixture_map(root)
+    value = regions(MapPackage(root).grids["map_000"])
+    value["stairs"] = []
+    value["sizes"][0]["name"] = "corridors_1"
+    region = value["corridors"][0]
+    region["name"] = "东侧窄路"
+    region["entrances"][0]["name"] = "东侧入口"
+    region["parking"][0]["name"] = "东侧一号车位"
+    (root / "map_regions.json").write_text(json.dumps(value, ensure_ascii=False))
+    before = hashes(root)
+    errors = []
+    with StudioServer(Workspace(tmp_path, None, 150_000)) as server, playwright.sync_playwright() as runner:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = runner.chromium.launch(
+            executable_path=os.environ.get("STUDIO_CHROMIUM") or None,
+            args=["--enable-unsafe-swiftshader"],
+        )
+        context = browser.new_context(viewport={"width": 1440, "height": 900})
+        page = context.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        url = f"http://127.0.0.1:{server.server_port}"
+
+        def dialog_order(selector, labels):
+            dialog = page.locator(selector)
+            buttons = dialog.locator(".dialog-actions button")
+            playwright.expect(buttons).to_have_text(labels)
+            boxes = [button.bounding_box() for button in buttons.all()]
+            assert all(left["x"] < right["x"]
+                       for left, right in zip(boxes, boxes[1:]))
+            assert len({round(box["y"]) for box in boxes}) == 1
+
+        def scene_has_background(color):
+            canvas = page.locator("#scene3d canvas")
+            image = Image.open(io.BytesIO(canvas.screenshot())).convert("RGB")
+            return (
+                sum(
+                    count
+                    for count, rgb in image.getcolors(image.width * image.height)
+                    if max(abs(a - b) for a, b in zip(rgb, color)) <= 2
+                )
+                > image.width * image.height * 0.01
+            )
+
+        try:
+            page.goto(url)
+            wait_fit(page)
+            playwright.expect(page.locator("html")).to_have_attribute(
+                "data-theme", "light")
+            page.get_by_role("button", name="切换为深色", exact=True).click()
+            playwright.expect(page.locator("html")).to_have_attribute(
+                "data-theme", "dark")
+            page.reload()
+            wait_fit(page)
+            playwright.expect(page.locator("html")).to_have_attribute(
+                "data-theme", "dark")
+            assert page.locator("body").evaluate(
+                "node => getComputedStyle(node).color") == "rgb(226, 233, 243)"
+            page.get_by_role("button", name="三维场景", exact=True).click()
+            page.wait_for_function(
+                'document.querySelector("#scene3d canvas") && !document.getElementById("scene3d").hidden'
+            )
+            assert scene_has_background((20, 30, 43))
+            page.get_by_role("button", name="切换为浅色", exact=True).click()
+            assert scene_has_background((232, 239, 248))
+            page.get_by_role("button", name="二维平面", exact=True).click()
+            assert hashes(root) == before
+
+            page.get_by_role("button", name="窄路 东侧窄路", exact=True).click()
+            assert page.locator(".property-table .rename").count() == 0
+            page.get_by_role("button", name="编辑", exact=True).click()
+            for selector, item in [(".entrance-table", "东侧入口"), (".parking-table", "东侧一号车位")]:
+                table = page.locator(selector)
+                row = table.locator("tbody tr").first
+                row.locator("th").click()
+                assert not page.locator("#item-rename").is_visible()
+                for control in [row.locator("button.rename"), row.locator("button.delete")]:
+                    assert control.locator("svg").count() == 1
+                row.locator("button.rename").click()
+                dialog_order("#item-rename", ["确定", "取消"])
+                assert page.locator("#item-rename p").count() == 0
+                assert page.get_by_label(
+                    "名称", exact=True).input_value() == item
+                page.get_by_label("名称", exact=True).fill("取消的名称")
+                page.locator("#item-rename").get_by_role("button",
+                                                         name="取消", exact=True).click()
+                playwright.expect(row.locator("th")).to_have_text(item)
+
+            for theme in ["light", "dark"]:
+                if theme == "dark":
+                    page.get_by_role("button", name="切换为深色",
+                                     exact=True).click()
+                for width, height in [
+                    (1440, 900),
+                    (1040, 800),
+                    (900, 800),
+                    (820, 900),
+                    (720, 900),
+                    (600, 800),
+                    (390, 820),
+                ]:
+                    page.set_viewport_size({"width": width, "height": height})
+                    page.wait_for_function(
+                        "document.documentElement.scrollWidth === innerWidth")
+                    assert page.get_by_role(
+                        "button", name="保存标注", exact=True).is_visible()
+                    for selector in [".entrance-table", ".parking-table"]:
+                        table = page.locator(selector)
+                        assert table.evaluate(
+                            "node => node.parentElement.scrollWidth <= node.parentElement.clientWidth + 1"
+                        )
+                        for button in table.locator(".item-actions button").all():
+                            box, bounds = button.bounding_box(), table.bounding_box()
+                            assert bounds["x"] <= box["x"]
+                            assert box["x"] + box["width"] <= bounds["x"] + \
+                                bounds["width"] + 1
+                    assert (
+                        page.locator(".parking-table col.item-actions").evaluate(
+                            "node => getComputedStyle(node).display"
+                        )
+                        == "table-column"
+                    )
+                    columns = page.locator(".parking-table thead th").all()
+                    assert columns[-1].bounding_box()["width"] <= 52
+                    assert columns[0].bounding_box()["width"] >= 62
+                    region_label = page.get_by_role(
+                        "button", name="体型 corridors_1", exact=True).locator("span").last
+                    assert region_label.evaluate(
+                        "node => node.scrollWidth <= node.clientWidth")
+                    if width > 820:
+                        assert page.locator(".sidebar").bounding_box()[
+                            "width"] <= 208
+                    if width > 520:
+                        assert page.locator(".inspector").bounding_box()[
+                            "width"] <= 300
+                    # Resting inputs fit -100.00; visible arrows reuse text space without widening the column.
+                    for control in page.locator(".parking-table tbody tr").first.locator("input").all():
+                        page.locator("#details .detail-title").click()
+                        metrics = control.evaluate("""node => {
+                            const style = getComputedStyle(node);
+                            const context = document.createElement('canvas').getContext('2d');
+                            context.font = style.fontSize + ' ' + style.fontFamily;
+                            return {
+                                text: context.measureText('-100.00').width,
+                                available: node.getBoundingClientRect().width
+                                    - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth)
+                                    - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight),
+                                padding: parseFloat(style.paddingRight),
+                                width: node.getBoundingClientRect().width,
+                                arrows: getComputedStyle(node.parentElement.querySelector('.number-arrows')).opacity,
+                            };
+                        }""")
+                        assert metrics["arrows"] == "0"
+                        assert metrics["padding"] <= 3
+                        assert metrics["available"] >= metrics["text"], json.dumps(
+                            metrics)
+                        control.hover()
+                        control.focus()
+                        active = control.evaluate("""node => ({
+                            width: node.getBoundingClientRect().width,
+                            padding: parseFloat(getComputedStyle(node).paddingRight),
+                            arrows: getComputedStyle(node.parentElement.querySelector('.number-arrows')).opacity,
+                        })""")
+                        assert active["arrows"] == "1" and active["padding"] == 15
+                        assert active["width"] == metrics["width"]
+                    page.locator("#details .detail-title").click()
+                    if width in [1440, 720, 390]:
+                        page.screenshot(
+                            path=str(tmp_path / f"studio_{theme}_{width}.png"), full_page=True)
+                page.set_viewport_size({"width": 1440, "height": 900})
+
+            assert page.get_by_role(
+                "button", name="保存标注", exact=True).is_disabled()
+            page.get_by_role("button", name="重命名区域 东侧窄路", exact=True).click()
+            dialog_order("#item-rename", ["确定", "取消"])
+            page.get_by_label("名称", exact=True).fill("区域新名称")
+            page.get_by_label("名称", exact=True).press("Enter")
+            page.get_by_role("button", name="查看", exact=True).click()
+            dialog_order("#unsaved", ["保存", "不保存", "取消"])
+            page.locator("#unsaved").get_by_role(
+                "button", name="取消", exact=True).click()
+            page.get_by_role("button", name="新增区域", exact=True).click()
+            dialog_order("#region-create", ["确定", "取消"])
+            page.locator("#region-create").get_by_role("button",
+                                                       name="确定", exact=True).click()
+            page.get_by_role("button", name="查看", exact=True).click()
+            dialog_order("#unfinished", ["确定", "取消"])
+            page.locator("#unfinished").get_by_role(
+                "button", name="确定", exact=True).click()
+            page.locator("#unsaved").get_by_role(
+                "button", name="不保存", exact=True).click()
+            playwright.expect(page.get_by_role(
+                "button", name="窄路 东侧窄路", exact=True)).to_be_visible()
+            assert hashes(root) == before
+
+            blocked = browser.new_context()
+            blocked.add_init_script(
+                'Object.defineProperty(window, "localStorage", {get() {throw new Error("disabled")}})'
+            )
+            other = blocked.new_page()
+            other.on("pageerror", lambda error: errors.append(str(error)))
+            other.goto(url)
+            wait_fit(other)
+            other.get_by_role("button", name="切换为深色", exact=True).click()
+            playwright.expect(other.locator("html")).to_have_attribute(
+                "data-theme", "dark")
+            blocked.close()
+            assert not errors
+        finally:
+            context.close()
             browser.close()
             server.shutdown()

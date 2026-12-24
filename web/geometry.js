@@ -101,3 +101,7 @@ export function parkingShape(point) {
         head: [[.12, .14], [.30, 0], [.12, -.14]].map(transform),
     };
 }
+
+export function displayName(item) {
+    return item.name?.trim() || item.id;
+}

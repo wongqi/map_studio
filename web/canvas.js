@@ -1,4 +1,4 @@
-import { contains, distance, layers, orientationFromDegrees, parkingShape, project, snapVertex, toLocal, toPixel } from "./geometry.js";
+import { displayName, contains, distance, layers, orientationFromDegrees, parkingShape, project, snapVertex, toLocal, toPixel } from "./geometry.js";
 
 const VERTEX_SNAP_PX = 5;
 
@@ -140,10 +140,6 @@ export class MapCanvas {
         if (drag && this.canvas.hasPointerCapture(drag.pointer)) this.canvas.releasePointerCapture(drag.pointer);
         this.canvas.style.cursor = "";
         if (redraw) this.draw();
-    }
-
-    redraw() {
-        this.draw();
     }
 
     nearestEdge(polygon, point) {
@@ -455,11 +451,13 @@ export class MapCanvas {
             ctx.stroke();
             ctx.setLineDash([]);
             labelQueue.push({
-                text: item.region.id, x: polygon[0][0] + 5, y: polygon[0][1] - 6,
+                text: displayName(item.region), x: polygon[0][0] + 5, y: polygon[0][1] - 6,
                 color: style.color, priority: active ? 3 : 0
             });
             const entrances = item.region.entrances || [];
-            for (const [i, { id: name, edge_index: edge }] of entrances.entries()) {
+            for (const [i, entrance] of entrances.entries()) {
+                const { edge_index: edge } = entrance;
+                const name = displayName(entrance);
                 if (!Number.isInteger(edge) || !polygon[edge]) continue;
                 const a = polygon[edge], b = polygon[(edge + 1) % polygon.length];
                 this.trace([a, b], false);
@@ -492,7 +490,7 @@ export class MapCanvas {
                 ctx.stroke();
                 if (active) {
                     const [px, py] = screenShape(shape.outline)[2];
-                    labelQueue.push({ text: waiting.id, x: px + 6, y: py - 4, color: "#087f8c", priority: 5 });
+                    labelQueue.push({ text: displayName(waiting), x: px + 6, y: py - 4, color: "#087f8c", priority: 5 });
                 }
             }
             if (active && editing && !tool) {
